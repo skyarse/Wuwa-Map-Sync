@@ -23,6 +23,10 @@
         color: var(--text);
         font: 13px/1.4 "Segoe UI", sans-serif;
       }
+      body[data-tab="1"] {
+        width: min(440px, 100%);
+        margin: 24px auto;
+      }
       main { padding: 14px 14px 12px; }
       h1 {
         margin: 0;
@@ -164,13 +168,15 @@
         </div>
         <div id="panel-webhook">
           <p id="webhook-line" role="status">Проверяю подключение…</p>
-          <div class="field">
-            <label for="webhook-url">URL вебхука (HTTPS)</label>
-            <input id="webhook-url" type="url" placeholder="https://n8n.example.com/webhook/wuwa-map-sync" autocomplete="off" spellcheck="false" />
-          </div>
-          <div class="field">
-            <label for="webhook-token">Ключ доступа (X-Sync-Token)</label>
-            <input id="webhook-token" type="password" placeholder="Секретный ключ Header Auth" autocomplete="off" spellcheck="false" />
+          <div id="webhook-fields">
+            <div class="field">
+              <label for="webhook-url">URL вебхука (HTTPS)</label>
+              <input id="webhook-url" type="url" placeholder="https://n8n.example.com/webhook/wuwa-map-sync" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="field">
+              <label for="webhook-token">Ключ доступа (X-Sync-Token)</label>
+              <input id="webhook-token" type="password" placeholder="Секретный ключ Header Auth" autocomplete="off" spellcheck="false" />
+            </div>
           </div>
           <div class="actions">
             <button id="webhook-connect" type="button">Подключить сервер</button>

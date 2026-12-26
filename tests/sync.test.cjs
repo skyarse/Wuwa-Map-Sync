@@ -79,7 +79,7 @@ function device(remote, initial = {}) {
   const browser = {
     storage: { local: storage },
     permissions: { contains: async () => true },
-    runtime: { getURL: (p) => "moz-extension://test/" + p, getManifest: () => ({ version: "1.2.0" }),
+    runtime: { getURL: (p) => "moz-extension://test/" + p, getManifest: () => ({ version: "1.2.1" }),
       onMessage: listeners, onInstalled, onStartup: event() },
     alarms: { create: async () => {}, onAlarm: event() },
     tabs: {
@@ -731,4 +731,36 @@ test("popup handles missing WUWA_OAUTH and connects webhook with dynamic host pe
   assert.deepEqual(plain(requestedPermissions[0].origins), ["https://n8n.example.com/*"]);
   assert.equal(d.data.webhookStatus.connected, true);
   assert.equal(server.rows.size, 1);
+});
+
+test("toolbar popup opens full tab for webhook setup instead of losing input on close", async () => {
+  const d = device(webhookServer("tok")), p = d.page(["map::1"]);
+  await p.capture(); await p.capture();
+  const createdTabs = [];
+  let closed = false;
+  const elements = new Map([...source("popup.html").matchAll(/id="([^"]+)"/g)].map((m) => ["#" + m[1], element()]));
+  function element() {
+    return { dataset: {}, listeners: {}, textContent: "", value: "", files: [], hidden: false,
+      addEventListener(type, fn) { this.listeners[type] = fn; },
+      setAttribute() {}, replaceChildren() {}, append() {}, click() {}, remove() {} };
+  }
+  const base = d.ctx.browser;
+  const browser = { ...base, storage: { ...base.storage, onChanged: event() },
+    runtime: { ...base.runtime, sendMessage: d.send },
+    tabs: { ...base.tabs, create: async (opts) => { createdTabs.push(opts); } },
+    permissions: { ...base.permissions, request: async () => { throw new Error("should not prompt inside toolbar popup"); } } };
+  const ctx = vm.createContext({ browser, URL, URLSearchParams, Blob,
+    location: { search: "" }, confirm: () => true, window: { close() { closed = true; } },
+    document: { querySelector(selector) {
+      assert.ok(elements.has(selector), "Missing popup element " + selector);
+      return elements.get(selector);
+    }, createElement: element, body: element() },
+  });
+  for (const f of ["lib.js", "google-drive.js", "webhook.js", "popup.js"]) run(ctx, f);
+  await vm.runInContext("initialize()", ctx);
+  assert.equal(elements.get("#webhook-fields").hidden, true);
+  await elements.get("#webhook-connect").listeners.click();
+  assert.equal(createdTabs.length, 1);
+  assert.equal(createdTabs[0].url, "moz-extension://test/popup.html?tab=1");
+  assert.equal(closed, true);
 });
