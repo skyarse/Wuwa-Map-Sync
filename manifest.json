@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "WuWa Map Progress",
   "description": "Локальная копия, экспорт, импорт и двусторонняя синхронизация отметок карты wuwabuild.com через свой сервер (n8n) или Google Drive.",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "browser_specific_settings": {
     "gecko": {
       "id": "wuwa-map-progress@wuwabuild.local",
