@@ -79,8 +79,8 @@ function device(remote, initial = {}) {
   const browser = {
     storage: { local: storage },
     permissions: { contains: async () => true },
-    runtime: { getURL: (p) => "moz-extension://test/" + p, onMessage: listeners,
-      onInstalled, onStartup: event() },
+    runtime: { getURL: (p) => "moz-extension://test/" + p, getManifest: () => ({ version: "1.1.1" }),
+      onMessage: listeners, onInstalled, onStartup: event() },
     alarms: { create: async () => {}, onAlarm: event() },
     tabs: {
       query: async () => pages.map((p, id) => ({ id, url: p.url })),
@@ -94,7 +94,7 @@ function device(remote, initial = {}) {
   };
   const ctx = vm.createContext({ browser, crypto, structuredClone, TextEncoder, URL, URLSearchParams,
     Uint8Array, btoa, AbortSignal, fetch: remote.fetch.bind(remote) });
-  for (const name of ["lib.js", "sync.js", "oauth-config.js", "google-drive.js", "background.js"]) run(ctx, name);
+  for (const name of ["lib.js", "sync.js", "oauth-config.js", "google-drive.js", "webhook.js", "background.js"]) run(ctx, name);
   ctx.WUWA_OAUTH = { clientId: "123-test.apps.googleusercontent.com", clientSecret: "desktop-public-config" };
   const send = async (message, sender = { url: "moz-extension://test/popup.html" }) => {
     return plain(await listeners.listeners[0](clone(message), sender));
@@ -494,9 +494,9 @@ test("popup initializes and preserves file import and Drive controls", async () 
   await p.capture();
   const elements = new Map([...source("popup.html").matchAll(/id="([^"]+)"/g)].map((m) => ["#" + m[1], element()]));
   function element() {
-    return { dataset: {}, listeners: {}, textContent: "", files: [], hidden: false,
+    return { dataset: {}, listeners: {}, textContent: "", value: "", files: [], hidden: false,
       addEventListener(type, fn) { this.listeners[type] = fn; },
-      replaceChildren() {}, append() {}, click() {}, remove() {} };
+      setAttribute() {}, replaceChildren() {}, append() {}, click() {}, remove() {} };
   }
   const base = d.ctx.browser;
   const browser = { ...base, storage: { ...base.storage, onChanged: event() },
@@ -509,7 +509,7 @@ test("popup initializes and preserves file import and Drive controls", async () 
       return elements.get(selector);
     }, createElement: element, body: element() },
   });
-  for (const f of ["lib.js", "oauth-config.js", "google-drive.js", "popup.js"]) run(ctx, f);
+  for (const f of ["lib.js", "oauth-config.js", "google-drive.js", "webhook.js", "popup.js"]) run(ctx, f);
   await vm.runInContext("initialize()", ctx);
   assert.equal(elements.get("#drive-line").textContent, "Не подключён");
   assert.equal(elements.get("#drive-sync").disabled, true);
@@ -573,4 +573,162 @@ test("backup history keeps up to 5 previous snapshots including site wipes", asy
     [["map::v5"], ["map::v4"], ["map::v3"], ["map::v2"], ["map::v1"]]
   );
   assert.deepEqual(d.data.beforeSync.found, ["map::v5"]);
+});
+
+function webhookServer(expectedToken = "secret-token") {
+  const rows = new Map();
+  return {
+    rows,
+    calls: [],
+    offline: false,
+    corruptNext: false,
+    async fetch(url, options = {}) {
+      const method = options.method || "GET";
+      const headers = options.headers || {};
+      this.calls.push({ url, method, headers });
+      if (this.offline) throw new Error("offline");
+      if (headers["X-Sync-Token"] !== expectedToken) return new Response("unauthorized", { status: 401 });
+      const u = new URL(url);
+      if (method === "GET") {
+        if (this.corruptNext) { this.corruptNext = false; return new Response("not-json", { status: 200 }); }
+        const game = u.searchParams.get("game") || "wuwa";
+        const snapshots = [...rows.values()].filter((r) => r.game === game).map((r) => r.payload);
+        return Response.json({ snapshots });
+      }
+      if (method === "POST") {
+        const body = JSON.parse(options.body);
+        rows.set(body.game + ":" + body.device, { game: body.game, payload: body.payload });
+        return Response.json({ ok: true });
+      }
+      return new Response("", { status: 405 });
+    },
+  };
+}
+
+test("two devices sync additions, removals and offline changes via n8n webhook with Header Auth", async () => {
+  const server = webhookServer("top-secret");
+  const config = { url: "https://n8n.example.com/webhook/wuwa-map-sync", token: "top-secret" };
+  const a = device(server), b = device(server);
+  const pa = a.page(["map::1"]), pb = b.page([]);
+  await pa.capture(); await pa.capture();
+  await pb.capture(); await pb.capture();
+
+  await a.ok({ type: "webhook-connect", config });
+  await b.ok({ type: "webhook-connect", config });
+  await pb.capture(); await pb.capture();
+  assert.deepEqual(pb.found(), ["map::1"]);
+
+  // Redundant sync does not POST unchanged state
+  const postsBefore = server.calls.filter((c) => c.method === "POST").length;
+  await a.ok({ type: "webhook-sync" });
+  assert.equal(server.calls.filter((c) => c.method === "POST").length, postsBefore);
+
+  // Concurrent addition on A and removal on B converge
+  pa.edit(["map::1", "map::2"]);
+  pb.edit([]);
+  await pa.capture(); await pa.capture();
+  await pb.capture(); await pb.capture();
+  await b.ok({ type: "webhook-sync" });
+  await a.ok({ type: "webhook-sync" });
+  await b.ok({ type: "webhook-sync" });
+  await pa.capture(); await pa.capture();
+  await pb.capture(); await pb.capture();
+  assert.deepEqual(pa.found(), ["map::2"]);
+  assert.deepEqual(pb.found(), ["map::2"]);
+
+  // Offline edits retry cleanly once server returns
+  server.offline = true;
+  pa.edit(["map::2", "map::offline"]);
+  await pa.capture(); await pa.capture();
+  const failed = await a.send({ type: "webhook-sync" });
+  assert.match(failed.error, /Нет связи с сервером/);
+  server.offline = false;
+  await a.ok({ type: "webhook-sync" });
+  await b.ok({ type: "webhook-sync" });
+  await pb.capture(); await pb.capture();
+  assert.deepEqual(pb.found(), ["map::2", "map::offline"]);
+});
+
+test("webhook rejects non-HTTPS URLs, wrong token, corrupt JSON and missing host permission", async () => {
+  const server = webhookServer("good-token");
+  const d = device(server), p = d.page(["map::1"]);
+  await p.capture(); await p.capture();
+
+  const httpRes = await d.send({ type: "webhook-connect", config: { url: "http://n8n.example.com/webhook", token: "good-token" } });
+  assert.match(httpRes.error, /https:\/\//);
+
+  const badAuth = await d.send({ type: "webhook-connect", config: { url: "https://n8n.example.com/webhook/wuwa-map-sync", token: "wrong" } });
+  assert.match(badAuth.error, /ключ доступа/);
+  assert.equal(d.data.webhookConfig, undefined);
+  assert.equal(d.data.webhookStatus.connected, false);
+
+  await d.ok({ type: "webhook-connect", config: { url: "https://n8n.example.com/webhook/wuwa-map-sync", token: "good-token" } });
+  server.corruptNext = true;
+  const postsBefore = server.calls.filter((c) => c.method === "POST").length;
+  const corruptRes = await d.send({ type: "webhook-sync" });
+  assert.match(corruptRes.error, /повреждённый JSON/);
+  assert.equal(server.calls.filter((c) => c.method === "POST").length, postsBefore);
+  assert.deepEqual(d.data.backup.found, ["map::1"]);
+
+  d.ctx.browser.permissions.contains = async (req) => !req.origins;
+  const noPerm = await d.send({ type: "webhook-sync" });
+  assert.match(noPerm.error, /разрешения Firefox/);
+});
+
+test("webhook disconnect keeps progress and allows Google Drive fallback", async () => {
+  const remote = cloud();
+  const server = webhookServer("tok");
+  const hybrid = {
+    async fetch(url, options) {
+      if (new URL(url).hostname === "n8n.example.com") return server.fetch(url, options);
+      return remote.fetch(url, options);
+    },
+  };
+  const d = device(hybrid), p = d.page(["map::1"]);
+  await p.capture(); await p.capture();
+  await d.enable();
+  await d.ok({ type: "webhook-connect", config: { url: "https://n8n.example.com/webhook/wuwa-map-sync", token: "tok" } });
+  assert.equal(d.data.syncProvider, "webhook");
+  await d.ok({ type: "webhook-disconnect" });
+  assert.equal(d.data.webhookConfig, undefined);
+  assert.equal(d.data.syncProvider, "drive");
+  assert.deepEqual(d.data.backup.found, ["map::1"]);
+  const webhookCallsBefore = server.calls.length;
+  await d.sync();
+  assert.equal(server.calls.length, webhookCallsBefore);
+  assert.equal(remote.files.size, 1);
+});
+
+test("popup handles missing WUWA_OAUTH and connects webhook with dynamic host permission", async () => {
+  const server = webhookServer("popup-token");
+  const d = device(server), p = d.page(["map::1"]);
+  await p.capture(); await p.capture();
+  d.ctx.WUWA_OAUTH = undefined;
+  const requestedPermissions = [];
+  const elements = new Map([...source("popup.html").matchAll(/id="([^"]+)"/g)].map((m) => ["#" + m[1], element()]));
+  function element() {
+    return { dataset: {}, listeners: {}, textContent: "", value: "", files: [], hidden: false,
+      addEventListener(type, fn) { this.listeners[type] = fn; },
+      setAttribute() {}, replaceChildren() {}, append() {}, click() {}, remove() {} };
+  }
+  const base = d.ctx.browser;
+  const browser = { ...base, storage: { ...base.storage, onChanged: event() },
+    runtime: { ...base.runtime, sendMessage: d.send },
+    permissions: { ...base.permissions, request: async (req) => { requestedPermissions.push(req); return true; } } };
+  const ctx = vm.createContext({ browser, URL, URLSearchParams, Blob,
+    location: { search: "?tab=1" }, confirm: () => true, window: { close() {} },
+    document: { querySelector(selector) {
+      assert.ok(elements.has(selector), "Missing popup element " + selector);
+      return elements.get(selector);
+    }, createElement: element, body: element() },
+  });
+  for (const f of ["lib.js", "google-drive.js", "webhook.js", "popup.js"]) run(ctx, f);
+  await vm.runInContext("initialize()", ctx);
+  elements.get("#webhook-url").value = "https://n8n.example.com/webhook/wuwa-map-sync";
+  elements.get("#webhook-token").value = "popup-token";
+  await elements.get("#webhook-connect").listeners.click();
+  assert.equal(requestedPermissions.length, 1);
+  assert.deepEqual(plain(requestedPermissions[0].origins), ["https://n8n.example.com/*"]);
+  assert.equal(d.data.webhookStatus.connected, true);
+  assert.equal(server.rows.size, 1);
 });

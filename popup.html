@@ -82,9 +82,49 @@
       }
       #status[data-kind="ok"] { color: var(--ok); }
       #status[data-kind="bad"] { color: var(--bad); }
-      #drive-line[data-kind="bad"] { color: var(--bad); }
+      #drive-line[data-kind="bad"],
+      #webhook-line[data-kind="bad"] { color: var(--bad); }
       section { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 10px; }
-      h2 { font-size: 13px; margin: 0 0 6px; }
+      h2 { font-size: 13px; margin: 0 0 8px; }
+      .tabs {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+        margin-bottom: 10px;
+      }
+      .tabs button {
+        text-align: center;
+        padding: 6px 8px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .tabs button[aria-pressed="true"] {
+        color: var(--text);
+        border-color: rgba(143, 178, 255, 0.55);
+        background: rgba(143, 178, 255, 0.12);
+      }
+      .field {
+        display: grid;
+        gap: 4px;
+        margin-top: 8px;
+      }
+      .field label {
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .field input {
+        width: 100%;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.04);
+        color: var(--text);
+        border-radius: 8px;
+        padding: 7px 9px;
+        font: inherit;
+      }
+      .field input:focus {
+        outline: none;
+        border-color: rgba(143, 178, 255, 0.6);
+      }
       .hint {
         margin: 8px 0 0;
         color: var(--muted);
@@ -116,18 +156,42 @@
         <button id="replace" type="button">Импортировать и заменить</button>
         <button id="restore" type="button" disabled>Вернуть копию на сайт</button>
       </div>
-      <section aria-labelledby="drive-heading">
-        <h2 id="drive-heading">Google Drive</h2>
-        <p id="drive-line" role="status">Проверяю подключение…</p>
+      <section aria-labelledby="sync-heading">
+        <h2 id="sync-heading">Облачная синхронизация</h2>
+        <div class="tabs" role="group" aria-label="Способ синхронизации">
+          <button id="tab-webhook" type="button" aria-pressed="true">Свой сервер (n8n)</button>
+          <button id="tab-drive" type="button" aria-pressed="false">Google Drive</button>
+        </div>
+        <div id="panel-webhook">
+          <p id="webhook-line" role="status">Проверяю подключение…</p>
+          <div class="field">
+            <label for="webhook-url">URL вебхука (HTTPS)</label>
+            <input id="webhook-url" type="url" placeholder="https://n8n.example.com/webhook/wuwa-map-sync" autocomplete="off" spellcheck="false" />
+          </div>
+          <div class="field">
+            <label for="webhook-token">Ключ доступа (X-Sync-Token)</label>
+            <input id="webhook-token" type="password" placeholder="Секретный ключ Header Auth" autocomplete="off" spellcheck="false" />
+          </div>
+          <div class="actions">
+            <button id="webhook-connect" type="button">Подключить сервер</button>
+            <button id="webhook-sync" type="button" disabled>Синхронизировать сейчас</button>
+            <button id="webhook-disconnect" type="button" disabled>Отключить сервер</button>
+          </div>
+          <p class="hint">Изменения отправляются через пару секунд после правки, проверка других устройств — раз в 5 минут. Адрес и ключ хранятся только локально в профиле Firefox.</p>
+        </div>
+        <div id="panel-drive" hidden>
+          <p id="drive-line" role="status">Проверяю подключение…</p>
+          <div class="actions">
+            <button id="drive-connect" type="button">Подключить Google Drive</button>
+            <button id="drive-sync" type="button" disabled>Синхронизировать сейчас</button>
+            <button id="drive-disconnect" type="button" disabled>Отключить синхронизацию</button>
+          </div>
+          <p class="hint">Запасной вариант: двусторонняя синхронизация раз в минуту через закрытую папку приложения Google Drive.</p>
+        </div>
         <div class="actions">
-          <button id="drive-connect" type="button">Подключить Google Drive</button>
-          <button id="drive-sync" type="button" disabled>Синхронизировать сейчас</button>
-          <button id="drive-disconnect" type="button" disabled>Отключить синхронизацию</button>
           <button id="rescue" type="button" hidden>Скачать копию до синхронизации / импорта</button>
         </div>
         <ul id="history" hidden></ul>
-        <p class="hint">Двусторонняя синхронизация раз в минуту, пока открыт Firefox. Учитываются добавления и снятие отметок. Облачные изменения перезагружают карту.</p>
-        <p class="hint">В Google передаются отметки карты, их изменения и данные входа. Другие файлы Drive расширению недоступны. Отключение сохраняет локальную и облачную копии.</p>
       </section>
       <p id="status" role="status"></p>
       <p class="hint">Копия обновляется сама, пока открыт сайт. В файл попадают только отмеченные точки.</p>
@@ -136,6 +200,7 @@
     <script src="lib.js"></script>
     <script src="oauth-config.js"></script>
     <script src="google-drive.js"></script>
+    <script src="webhook.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

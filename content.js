@@ -41,9 +41,11 @@ async function syncFromPage() {
   return running;
 }
 
+const VERSION = browser.runtime.getManifest?.().version || "1.1.1";
+
 browser.runtime.onMessage.addListener((msg) => {
   if (msg?.type === "read") {
-    try { return Promise.resolve({ found: readRaw(), applied: applied(), version: "1.1.1" }); }
+    try { return Promise.resolve({ found: readRaw(), applied: applied(), version: VERSION }); }
     catch (error) { return Promise.resolve({ error: error.message }); }
   }
   if (msg?.type === "capture") {
