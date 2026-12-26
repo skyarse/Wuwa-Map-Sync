@@ -1,5 +1,6 @@
 const P = globalThis.WuwaProgress;
 const SITE = ["https://www.wuwabuild.com/*", "https://wuwabuild.com/*"];
+const VERSION = browser.runtime.getManifest?.().version || "1.1.1";
 
 const els = {
   pageLine: document.querySelector("#page-line"),
@@ -48,7 +49,7 @@ async function readFromTab(tab) {
   if (!tab) return null;
   const res = await browser.tabs.sendMessage(tab.id, { type: "read" });
   if (res?.error) throw new Error(res.error);
-  if (res?.version !== "1.1.1") throw new Error("Обновите вкладку карты после установки новой версии расширения");
+  if (res?.version !== VERSION) throw new Error("Обновите вкладку карты после установки новой версии расширения");
   return res.found;
 }
 
@@ -229,40 +230,155 @@ initialize().catch((error) => {
   setStatus(error.message || "Ошибка расширения", "bad");
 });
 
+const tabWebhookBtn = document.querySelector("#tab-webhook");
+const tabDriveBtn = document.querySelector("#tab-drive");
+const panelWebhook = document.querySelector("#panel-webhook");
+const panelDrive = document.querySelector("#panel-drive");
+const webhookLine = document.querySelector("#webhook-line");
+const webhookUrl = document.querySelector("#webhook-url");
+const webhookToken = document.querySelector("#webhook-token");
+const webhookConnectBtn = document.querySelector("#webhook-connect");
+const webhookSyncBtn = document.querySelector("#webhook-sync");
+const webhookDisconnectBtn = document.querySelector("#webhook-disconnect");
 const driveLine = document.querySelector("#drive-line");
 const connectBtn = document.querySelector("#drive-connect");
 const syncBtn = document.querySelector("#drive-sync");
 const disconnectBtn = document.querySelector("#drive-disconnect");
 const rescueBtn = document.querySelector("#rescue");
-let driveBusy = false;
+const historyList = document.querySelector("#history");
+let syncBusy = false;
+let selectedProvider = "webhook";
+let webhookInputsHydrated = false;
+
+function savedSnapshots(stored) {
+  if (Array.isArray(stored.backupHistory) && stored.backupHistory.length) return stored.backupHistory;
+  return stored.beforeSync ? [stored.beforeSync] : [];
+}
+
+function renderProviderTabs() {
+  const isWebhook = selectedProvider === "webhook";
+  panelWebhook.hidden = !isWebhook;
+  panelDrive.hidden = isWebhook;
+  tabWebhookBtn.setAttribute?.("aria-pressed", String(isWebhook));
+  tabDriveBtn.setAttribute?.("aria-pressed", String(!isWebhook));
+}
+
+function renderHistory(history) {
+  historyList.replaceChildren();
+  if (history.length <= 1) {
+    historyList.hidden = true;
+    return;
+  }
+  historyList.hidden = false;
+  for (const snapshot of history) {
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    const when = formatWhen(snapshot.savedAt);
+    btn.type = "button";
+    btn.textContent = "Копия: " + snapshot.found.length + " " + marks(snapshot.found.length) + (when ? " · " + when : "");
+    btn.addEventListener("click", () => download(snapshot.found));
+    li.append(btn);
+    historyList.append(li);
+  }
+}
 
 async function renderDrive() {
-  const { driveStatus: status = {}, beforeSync } = await browser.storage.local.get(["driveStatus", "beforeSync"]);
+  const stored = await browser.storage.local.get([
+    "driveStatus",
+    "webhookStatus",
+    "webhookConfig",
+    "syncProvider",
+    "beforeSync",
+    "backupHistory",
+  ]);
+  if (stored.syncProvider === "webhook" || stored.syncProvider === "drive") {
+    selectedProvider = stored.syncProvider;
+  }
+  renderProviderTabs();
+
+  const status = stored.driveStatus || {};
   driveLine.textContent = status.error || (status.syncing ? "Синхронизация…" : status.connected ?
     "Подключено" + (status.lastSync ? " · " + formatWhen(status.lastSync) : " · ещё не синхронизировано") : "Не подключён");
   driveLine.dataset.kind = status.error ? "bad" : "";
   connectBtn.textContent = status.connected ? "Войти в Google повторно" : "Подключить Google Drive";
-  connectBtn.disabled = driveBusy || status.syncing;
-  syncBtn.disabled = driveBusy || !status.connected || status.syncing;
-  disconnectBtn.disabled = !status.connected && !driveBusy;
-  rescueBtn.hidden = !beforeSync;
+  connectBtn.disabled = syncBusy || status.syncing;
+  syncBtn.disabled = syncBusy || !status.connected || status.syncing;
+  disconnectBtn.disabled = !status.connected && !syncBusy;
+
+  const wStatus = stored.webhookStatus || {};
+  if (stored.webhookConfig && !webhookInputsHydrated) {
+    webhookUrl.value = stored.webhookConfig.url || "";
+    webhookToken.value = stored.webhookConfig.token || "";
+    webhookInputsHydrated = true;
+  }
+  webhookLine.textContent = wStatus.error || (wStatus.syncing ? "Синхронизация…" : wStatus.connected ?
+    "Подключено" + (wStatus.lastSync ? " · " + formatWhen(wStatus.lastSync) : " · ещё не синхронизировано") : "Не подключён");
+  webhookLine.dataset.kind = wStatus.error ? "bad" : "";
+  webhookConnectBtn.textContent = wStatus.connected ? "Сохранить и проверить" : "Подключить сервер";
+  webhookConnectBtn.disabled = syncBusy || wStatus.syncing;
+  webhookSyncBtn.disabled = syncBusy || !wStatus.connected || wStatus.syncing;
+  webhookDisconnectBtn.disabled = !wStatus.connected && !syncBusy;
+
+  const history = savedSnapshots(stored);
+  rescueBtn.hidden = history.length === 0;
+  renderHistory(history);
 }
 
-async function driveAction(type) {
-  driveBusy = true;
+async function syncAction(message, fallbackError) {
+  syncBusy = true;
   await renderDrive();
   try {
-    const result = await browser.runtime.sendMessage({ type });
+    const result = await browser.runtime.sendMessage(message);
     if (result?.error) throw new Error(result.error);
-    setStatus(type === "drive-disconnect" ? "Синхронизация отключена. Копии сохранены." : "Готово.", "ok");
+    const isDisconnect = message.type === "drive-disconnect" || message.type === "webhook-disconnect";
+    setStatus(isDisconnect ? "Синхронизация отключена. Копии сохранены." : "Готово.", "ok");
     await refresh();
   } catch (error) {
-    setStatus(error.message || "Ошибка Google Drive", "bad");
+    setStatus(error.message || fallbackError, "bad");
   } finally {
-    driveBusy = false;
+    syncBusy = false;
     await renderDrive();
   }
 }
+
+async function switchProvider(provider) {
+  selectedProvider = provider;
+  renderProviderTabs();
+  const result = await browser.runtime.sendMessage({ type: "sync-provider-set", provider });
+  if (result?.error) setStatus(result.error, "bad");
+}
+
+tabWebhookBtn.addEventListener("click", () => switchProvider("webhook"));
+tabDriveBtn.addEventListener("click", () => switchProvider("drive"));
+
+webhookConnectBtn.addEventListener("click", async () => {
+  let config;
+  try {
+    config = globalThis.WuwaWebhook.normalizeConfig({
+      url: webhookUrl.value,
+      token: webhookToken.value,
+    });
+  } catch (error) {
+    setStatus(error.message || "Проверьте адрес и ключ вебхука", "bad");
+    return;
+  }
+  try {
+    const permission = await browser.permissions.request({
+      ...globalThis.WuwaWebhook.CONSENT,
+      ...globalThis.WuwaWebhook.hostPermission(config),
+    });
+    if (!permission) {
+      setStatus("Без разрешения Firefox на доступ к домену синхронизация недоступна.", "bad");
+      return;
+    }
+    webhookInputsHydrated = true;
+    await syncAction({ type: "webhook-connect", config }, "Не удалось подключить сервер");
+  } catch (error) {
+    setStatus(error.message || "Не удалось подключить сервер", "bad");
+  }
+});
+webhookSyncBtn.addEventListener("click", () => syncAction({ type: "webhook-sync" }, "Ошибка синхронизации с сервером"));
+webhookDisconnectBtn.addEventListener("click", () => syncAction({ type: "webhook-disconnect" }, "Не удалось отключить сервер"));
 
 connectBtn.addEventListener("click", async () => {
   if (!IN_TAB) {
@@ -270,29 +386,35 @@ connectBtn.addEventListener("click", async () => {
     window.close();
     return;
   }
-  if (!globalThis.WUWA_OAUTH.clientId) {
+  if (!globalThis.WUWA_OAUTH?.clientId) {
     setStatus("В этой сборке ещё не настроен вход Google. Нужен OAuth-клиент разработчика; инструкция в README.md.", "bad");
     return;
   }
   try {
     const permission = await browser.permissions.request(globalThis.WuwaDrive.CONSENT);
     if (!permission) { setStatus("Без разрешения Firefox синхронизация недоступна.", "bad"); return; }
-    await driveAction("drive-connect");
+    await syncAction({ type: "drive-connect" }, "Ошибка Google Drive");
   } catch (error) { setStatus(error.message || "Не удалось подключить Google Drive", "bad"); }
 });
-syncBtn.addEventListener("click", () => driveAction("drive-sync"));
-disconnectBtn.addEventListener("click", () => driveAction("drive-disconnect"));
+syncBtn.addEventListener("click", () => syncAction({ type: "drive-sync" }, "Ошибка Google Drive"));
+disconnectBtn.addEventListener("click", () => syncAction({ type: "drive-disconnect" }, "Ошибка Google Drive"));
 rescueBtn.addEventListener("click", async () => {
-  const { beforeSync } = await browser.storage.local.get("beforeSync");
-  if (beforeSync) download(beforeSync.found);
+  const history = savedSnapshots(await browser.storage.local.get(["beforeSync", "backupHistory"]));
+  if (history[0]) download(history[0].found);
 });
 browser.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && (changes.driveStatus || changes.beforeSync)) renderDrive().catch(() => {});
+  if (area === "local" && (changes.driveStatus || changes.webhookStatus || changes.webhookConfig ||
+      changes.syncProvider || changes.beforeSync || changes.backupHistory)) {
+    renderDrive().catch(() => {});
+  }
 });
 
 async function initialize() {
   const result = await browser.runtime.sendMessage({ type: "progress-init" });
   if (result?.error) throw new Error(result.error);
+  if (result?.provider === "webhook" || result?.provider === "drive") {
+    selectedProvider = result.provider;
+  }
   await refresh();
   await renderDrive();
 }

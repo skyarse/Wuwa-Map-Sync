@@ -1,12 +1,13 @@
 {
   "manifest_version": 3,
   "name": "WuWa Map Progress",
-  "description": "Локальная копия, экспорт, импорт и двусторонняя синхронизация отметок карты wuwabuild.com с Google Drive.",
+  "description": "Локальная копия, экспорт, импорт и двусторонняя синхронизация отметок карты wuwabuild.com через свой сервер (n8n) или Google Drive.",
   "version": "1.1.1",
   "browser_specific_settings": {
     "gecko": {
       "id": "wuwa-map-progress@wuwabuild.local",
       "strict_min_version": "140.0",
+      "update_url": "https://github.com/skyarse/Wuwa-Map-Sync/releases/latest/download/updates.json",
       "data_collection_permissions": {
         "required": [
           "none"
@@ -30,6 +31,9 @@
     "https://wuwabuild.com/*",
     "https://www.googleapis.com/*",
     "https://oauth2.googleapis.com/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*"
   ],
   "action": {
     "default_title": "Прогресс карты WuWa",
@@ -65,6 +69,7 @@
       "sync.js",
       "oauth-config.js",
       "google-drive.js",
+      "webhook.js",
       "background.js"
     ],
     "persistent": false

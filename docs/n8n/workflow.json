@@ -1,0 +1,462 @@
+{
+  "name": "WuWa Map Sync",
+  "nodes": [
+    {
+      "id": "note-triggers",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [0, 0],
+      "parameters": {
+        "content": "### triggers\nHeader Auth via X-Sync-Token",
+        "width": 224,
+        "height": 1024,
+        "color": 4
+      }
+    },
+    {
+      "id": "note-validate",
+      "name": "Sticky Note1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [224, 0],
+      "parameters": {
+        "content": "### validate\nCheck game ID and v2 payload",
+        "width": 400,
+        "height": 1024,
+        "color": 1
+      }
+    },
+    {
+      "id": "note-read-pg",
+      "name": "Sticky Note2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [624, 0],
+      "parameters": {
+        "content": "### read postgres\nLoad all device snapshots",
+        "width": 400,
+        "height": 256,
+        "color": 5
+      }
+    },
+    {
+      "id": "note-resp-get",
+      "name": "Sticky Note3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [1024, 0],
+      "parameters": {
+        "content": "### responses",
+        "width": 224,
+        "height": 256,
+        "color": 6
+      }
+    },
+    {
+      "id": "note-err-get",
+      "name": "Sticky Note4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [624, 256],
+      "parameters": {
+        "content": "### errors\nReject invalid GET query",
+        "width": 624,
+        "height": 256,
+        "color": 3
+      }
+    },
+    {
+      "id": "note-write-pg",
+      "name": "Sticky Note5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [624, 512],
+      "parameters": {
+        "content": "### write postgres\nUpsert device row by game",
+        "width": 400,
+        "height": 256,
+        "color": 2
+      }
+    },
+    {
+      "id": "note-resp-post",
+      "name": "Sticky Note6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [1024, 512],
+      "parameters": {
+        "content": "### responses",
+        "width": 224,
+        "height": 256,
+        "color": 6
+      }
+    },
+    {
+      "id": "note-err-post",
+      "name": "Sticky Note7",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [624, 768],
+      "parameters": {
+        "content": "### errors\nReject invalid POST payload",
+        "width": 624,
+        "height": 256,
+        "color": 3
+      }
+    },
+    {
+      "id": "webhook-get",
+      "name": "sync get webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [64, 80],
+      "webhookId": "wuwa-map-sync-get",
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "wuwa-map-sync",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_HEADER_AUTH_CREDENTIAL_ID",
+          "name": "WuWa Map Sync Header Auth"
+        }
+      }
+    },
+    {
+      "id": "validate-get",
+      "name": "validate get query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [288, 80],
+      "parameters": {
+        "jsCode": "const raw = String($input.first().json.query?.game || 'wuwa').trim();\nconst valid = /^[a-z0-9-]{1,32}$/.test(raw);\nreturn [{ json: { valid, game: valid ? raw : '' } }];"
+      }
+    },
+    {
+      "id": "if-get",
+      "name": "valid get?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [464, 80],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "get-valid",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "pg-fetch",
+      "name": "fetch snapshots",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [688, 80],
+      "alwaysOutputData": true,
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT payload FROM wuwa_map_sync WHERE game_id = $1 ORDER BY device_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.game] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_WITH_POSTGRES_CREDENTIAL_ID",
+          "name": "Postgres"
+        }
+      }
+    },
+    {
+      "id": "format-snapshots",
+      "name": "format snapshots",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [864, 80],
+      "parameters": {
+        "jsCode": "const snapshots = $input.all().map((item) => item.json.payload).filter((p) => p && typeof p === 'object');\nreturn [{ json: { snapshots } }];"
+      }
+    },
+    {
+      "id": "respond-get-ok",
+      "name": "respond snapshots",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1088, 80],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "respond-get-err",
+      "name": "respond bad get",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [688, 336],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { error: 'Invalid game parameter' } }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "webhook-post",
+      "name": "sync post webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [64, 592],
+      "webhookId": "wuwa-map-sync-post",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "wuwa-map-sync",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_HEADER_AUTH_CREDENTIAL_ID",
+          "name": "WuWa Map Sync Header Auth"
+        }
+      }
+    },
+    {
+      "id": "validate-post",
+      "name": "validate post body",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [288, 592],
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || {};\nconst game = String(body.game || 'wuwa').trim();\nconst device = String(body.device || '').trim();\nconst payload = body.payload;\nconst validGame = /^[a-z0-9-]{1,32}$/.test(game);\nconst validDevice = /^[a-zA-Z0-9-]{1,80}$/.test(device);\nconst validPayload = Boolean(\n  payload &&\n  payload.app === 'wuwa-map-progress' &&\n  payload.version === 2 &&\n  payload.device === device &&\n  Array.isArray(payload.records) &&\n  payload.records.length <= 100000\n);\nconst serialized = validPayload ? JSON.stringify(payload) : '';\nconst valid = validGame && validDevice && validPayload && serialized.length <= 16 * 1024 * 1024;\nreturn [{ json: { valid, game, device, serialized } }];"
+      }
+    },
+    {
+      "id": "if-post",
+      "name": "valid post?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [464, 592],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "post-valid",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "pg-upsert",
+      "name": "upsert snapshot",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [688, 592],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO wuwa_map_sync (game_id, device_id, payload, updated_at)\nVALUES ($1, $2, $3::jsonb, NOW())\nON CONFLICT (game_id, device_id)\nDO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW();",
+        "options": {
+          "queryReplacement": "={{ [$json.game, $json.device, $json.serialized] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_WITH_POSTGRES_CREDENTIAL_ID",
+          "name": "Postgres"
+        }
+      }
+    },
+    {
+      "id": "respond-post-ok",
+      "name": "respond saved",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1088, 592],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true } }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "respond-post-err",
+      "name": "respond bad post",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [688, 848],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { error: 'Invalid sync payload' } }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    }
+  ],
+  "connections": {
+    "sync get webhook": {
+      "main": [
+        [
+          {
+            "node": "validate get query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "validate get query": {
+      "main": [
+        [
+          {
+            "node": "valid get?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "valid get?": {
+      "main": [
+        [
+          {
+            "node": "fetch snapshots",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "respond bad get",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "fetch snapshots": {
+      "main": [
+        [
+          {
+            "node": "format snapshots",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "format snapshots": {
+      "main": [
+        [
+          {
+            "node": "respond snapshots",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "sync post webhook": {
+      "main": [
+        [
+          {
+            "node": "validate post body",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "validate post body": {
+      "main": [
+        [
+          {
+            "node": "valid post?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "valid post?": {
+      "main": [
+        [
+          {
+            "node": "upsert snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "respond bad post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "upsert snapshot": {
+      "main": [
+        [
+          {
+            "node": "respond saved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": true
+  },
+  "active": false
+}
