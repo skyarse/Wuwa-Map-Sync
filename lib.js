@@ -20,17 +20,18 @@
     "simulacrum-nexus": "Simulacrum Nexus",
   };
 
-  // Site stores a JSON array of "mapId::markerId". Drop anything else.
+  // Site stores a JSON array of "mapId::markerId". Reject unexpected entries so format changes never look like deletions.
   function normalizeFound(value) {
     if (!Array.isArray(value)) throw new Error("Ожидался список отметок");
     if (value.length > 100000) throw new Error("Слишком много отметок");
     const out = [];
     const seen = new Set();
     for (const item of value) {
-      if (typeof item !== "string") continue;
+      if (typeof item !== "string") throw new Error("Неизвестный формат отметок");
       const id = item.trim();
       if (id.length > 512) throw new Error("Слишком длинный ID отметки");
-      if (!id || seen.has(id) || !id.includes("::")) continue;
+      if (!id || !id.includes("::")) throw new Error("Неизвестный формат отметок");
+      if (seen.has(id)) continue;
       seen.add(id);
       out.push(id);
     }
@@ -59,11 +60,7 @@
     } else {
       throw new Error("Неизвестный формат");
     }
-    const found = normalizeFound(list);
-    if (list.length > 0 && found.length === 0) {
-      throw new Error("В файле нет отметок карты");
-    }
-    return found;
+    return normalizeFound(list);
   }
 
   function mergeFound(current, incoming) {

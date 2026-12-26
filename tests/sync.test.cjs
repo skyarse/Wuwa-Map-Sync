@@ -527,3 +527,50 @@ test("popup initializes and preserves file import and Drive controls", async () 
   await p.capture();
   assert.deepEqual(d.data.backup.found, ["map::extra", "map::imported"]);
 });
+
+test("unexpected site storage format stops sync and preserves progress on all devices", async () => {
+  for (const mutated of [
+    [{ map: "map", id: "1" }, { map: "map", id: "2" }],
+    ["map/1", "map/2"],
+    ["map::1", "map/2"],
+  ]) {
+    const remote = cloud(), a = device(remote), b = device(remote);
+    const pa = a.page(["map::1", "map::2"]), pb = b.page([]);
+    await pa.capture(); await pb.capture();
+    await a.enable(); await b.enable(); await pb.capture();
+    assert.deepEqual(pb.found(), ["map::1", "map::2"]);
+    const writesBefore = remote.calls.filter((c) => c.method !== "GET").length;
+    pa.values.set("wuwa-map-found", JSON.stringify(mutated));
+    const cap = await pa.capture();
+    assert.match(cap.error, /Неизвестный формат/);
+    const syncRes = await a.send({ type: "drive-sync" });
+    assert.match(syncRes.error, /Неизвестный формат/);
+    assert.equal(remote.calls.filter((c) => c.method !== "GET").length, writesBefore);
+    await b.sync(); await pb.capture();
+    assert.deepEqual(a.data.backup.found, ["map::1", "map::2"]);
+    assert.deepEqual(b.data.backup.found, ["map::1", "map::2"]);
+    assert.deepEqual(pb.found(), ["map::1", "map::2"]);
+  }
+});
+
+test("backup history keeps up to 5 previous snapshots including site wipes", async () => {
+  const d = device(cloud()), p = d.page(["map::1", "map::2"]);
+  await p.capture();
+  await p.capture();
+  p.edit([]);
+  await p.capture();
+  await p.capture();
+  assert.deepEqual(d.data.backup.found, []);
+  assert.deepEqual(d.data.beforeSync.found, ["map::1", "map::2"]);
+  assert.deepEqual(d.data.backupHistory.map((s) => s.found), [["map::1", "map::2"]]);
+
+  for (let i = 1; i <= 6; i++) {
+    await d.ok({ type: "progress-apply", mode: "replace", found: ["map::v" + i] });
+  }
+  assert.equal(d.data.backupHistory.length, 5);
+  assert.deepEqual(
+    d.data.backupHistory.map((s) => s.found),
+    [["map::v5"], ["map::v4"], ["map::v3"], ["map::v2"], ["map::v1"]]
+  );
+  assert.deepEqual(d.data.beforeSync.found, ["map::v5"]);
+});

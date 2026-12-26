@@ -90,6 +90,17 @@
         color: var(--muted);
         font-size: 11px;
       }
+      #history {
+        margin: 8px 0 0;
+        padding: 6px 0 0;
+        max-height: 120px;
+      }
+      #history button {
+        width: 100%;
+        padding: 5px 8px;
+        font-size: 11px;
+        color: var(--muted);
+      }
     </style>
   </head>
   <body>
@@ -114,6 +125,7 @@
           <button id="drive-disconnect" type="button" disabled>Отключить синхронизацию</button>
           <button id="rescue" type="button" hidden>Скачать копию до синхронизации / импорта</button>
         </div>
+        <ul id="history" hidden></ul>
         <p class="hint">Двусторонняя синхронизация раз в минуту, пока открыт Firefox. Учитываются добавления и снятие отметок. Облачные изменения перезагружают карту.</p>
         <p class="hint">В Google передаются отметки карты, их изменения и данные входа. Другие файлы Drive расширению недоступны. Отключение сохраняет локальную и облачную копии.</p>
       </section>

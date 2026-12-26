@@ -234,10 +234,37 @@ const connectBtn = document.querySelector("#drive-connect");
 const syncBtn = document.querySelector("#drive-sync");
 const disconnectBtn = document.querySelector("#drive-disconnect");
 const rescueBtn = document.querySelector("#rescue");
+const historyList = document.querySelector("#history");
 let driveBusy = false;
 
+function savedSnapshots(stored) {
+  if (Array.isArray(stored.backupHistory) && stored.backupHistory.length) return stored.backupHistory;
+  return stored.beforeSync ? [stored.beforeSync] : [];
+}
+
+function renderHistory(history) {
+  historyList.replaceChildren();
+  if (history.length <= 1) {
+    historyList.hidden = true;
+    return;
+  }
+  historyList.hidden = false;
+  for (const snapshot of history) {
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    const when = formatWhen(snapshot.savedAt);
+    btn.type = "button";
+    btn.textContent = "Копия: " + snapshot.found.length + " " + marks(snapshot.found.length) + (when ? " · " + when : "");
+    btn.addEventListener("click", () => download(snapshot.found));
+    li.append(btn);
+    historyList.append(li);
+  }
+}
+
 async function renderDrive() {
-  const { driveStatus: status = {}, beforeSync } = await browser.storage.local.get(["driveStatus", "beforeSync"]);
+  const stored = await browser.storage.local.get(["driveStatus", "beforeSync", "backupHistory"]);
+  const status = stored.driveStatus || {};
+  const history = savedSnapshots(stored);
   driveLine.textContent = status.error || (status.syncing ? "Синхронизация…" : status.connected ?
     "Подключено" + (status.lastSync ? " · " + formatWhen(status.lastSync) : " · ещё не синхронизировано") : "Не подключён");
   driveLine.dataset.kind = status.error ? "bad" : "";
@@ -245,7 +272,8 @@ async function renderDrive() {
   connectBtn.disabled = driveBusy || status.syncing;
   syncBtn.disabled = driveBusy || !status.connected || status.syncing;
   disconnectBtn.disabled = !status.connected && !driveBusy;
-  rescueBtn.hidden = !beforeSync;
+  rescueBtn.hidden = history.length === 0;
+  renderHistory(history);
 }
 
 async function driveAction(type) {
@@ -283,11 +311,11 @@ connectBtn.addEventListener("click", async () => {
 syncBtn.addEventListener("click", () => driveAction("drive-sync"));
 disconnectBtn.addEventListener("click", () => driveAction("drive-disconnect"));
 rescueBtn.addEventListener("click", async () => {
-  const { beforeSync } = await browser.storage.local.get("beforeSync");
-  if (beforeSync) download(beforeSync.found);
+  const history = savedSnapshots(await browser.storage.local.get(["beforeSync", "backupHistory"]));
+  if (history[0]) download(history[0].found);
 });
 browser.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && (changes.driveStatus || changes.beforeSync)) renderDrive().catch(() => {});
+  if (area === "local" && (changes.driveStatus || changes.beforeSync || changes.backupHistory)) renderDrive().catch(() => {});
 });
 
 async function initialize() {

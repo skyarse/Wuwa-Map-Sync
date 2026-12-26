@@ -27,14 +27,30 @@ async function load() {
   return state;
 }
 
+const MAX_BACKUP_HISTORY = 5;
+
+function shouldSaveHistory(oldBackup, nextFound, preserve) {
+  if (!oldBackup) return false;
+  if (preserve) return true;
+  const prevCount = oldBackup.found.length;
+  return prevCount > 0 && (nextFound.length === 0 || (prevCount >= 5 && nextFound.length <= Math.floor(prevCount / 2)));
+}
+
 async function save(state, preserve = false) {
   const found = S.found(state);
-  const old = await browser.storage.local.get("backup");
+  const old = await browser.storage.local.get(["backup", "beforeSync", "backupHistory"]);
   const changed = !old.backup || !P.sameFound(old.backup.found, found);
   const update = { syncState: state };
   if (changed) {
     update.backup = { version: 1, found, savedAt: new Date().toISOString() };
-    if (preserve && old.backup) update.beforeSync = old.backup;
+    if (shouldSaveHistory(old.backup, found, preserve)) {
+      const existing = Array.isArray(old.backupHistory) ? old.backupHistory : (old.beforeSync ? [old.beforeSync] : []);
+      const history = existing[0] && P.sameFound(existing[0].found, old.backup.found)
+        ? existing
+        : [old.backup, ...existing].slice(0, MAX_BACKUP_HISTORY);
+      update.beforeSync = old.backup;
+      update.backupHistory = history;
+    }
   }
   await browser.storage.local.set(update);
 }
