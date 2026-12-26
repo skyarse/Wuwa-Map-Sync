@@ -21,6 +21,23 @@ const RUNTIME_FILES = [
   "LICENSE",
 ];
 
+function parseArgs(argv) {
+  const args = {};
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (!token.startsWith("--")) continue;
+    const key = token.slice(2);
+    const next = argv[i + 1];
+    if (!next || next.startsWith("--")) {
+      args[key] = true;
+    } else {
+      args[key] = next;
+      i++;
+    }
+  }
+  return args;
+}
+
 function collectManifestAssets(manifest) {
   const assets = new Set();
   for (const script of manifest.background?.scripts || []) assets.add(script);
@@ -51,13 +68,59 @@ function buildOauthConfig() {
   return fs.readFileSync(path.join(ROOT, "oauth-config.example.js"), "utf8");
 }
 
+function sha256File(filePath) {
+  return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+}
+
+function writeUpdatesJson(manifest, xpiPath, downloadUrl, outPath) {
+  const gecko = manifest.browser_specific_settings?.gecko;
+  if (!gecko?.id) throw new Error("Missing browser_specific_settings.gecko.id");
+  const hash = sha256File(xpiPath);
+  const update = {
+    version: manifest.version,
+    update_link: downloadUrl,
+    update_hash: `sha256:${hash}`,
+  };
+  if (gecko.strict_min_version) {
+    update.applications = { gecko: { strict_min_version: gecko.strict_min_version } };
+  }
+  const payload = {
+    addons: {
+      [gecko.id]: {
+        updates: [update],
+      },
+    },
+  };
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  fs.writeFileSync(outPath, JSON.stringify(payload, null, 2) + "\n", "utf8");
+  console.log(`Wrote ${path.relative(ROOT, outPath)} (${update.update_hash})`);
+}
+
+const args = parseArgs(process.argv.slice(2));
 const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
 if (!manifest.version || !/^\d+(\.\d+){1,3}$/.test(manifest.version)) {
   throw new Error(`Invalid manifest version: ${manifest.version}`);
 }
 
-const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), "wuwa-map-sync-pkg-"));
+if (args["updates-json"]) {
+  if (!args["download-url"] || !args.out) {
+    throw new Error("Usage: package.mjs --updates-json <signed.xpi> --download-url <https-url> --out <updates.json>");
+  }
+  writeUpdatesJson(manifest, path.resolve(args["updates-json"]), args["download-url"], path.resolve(args.out));
+  process.exit(0);
+}
+
+const keepStage = Boolean(args["stage-dir"]);
+const stageDir = keepStage
+  ? path.resolve(args["stage-dir"])
+  : fs.mkdtempSync(path.join(os.tmpdir(), "wuwa-map-sync-pkg-"));
+
 try {
+  if (keepStage) {
+    fs.rmSync(stageDir, { recursive: true, force: true });
+    fs.mkdirSync(stageDir, { recursive: true });
+  }
+
   for (const rel of RUNTIME_FILES) {
     fs.copyFileSync(path.join(ROOT, rel), path.join(stageDir, rel));
   }
@@ -71,6 +134,11 @@ try {
     }
   }
 
+  if (args["stage-only"]) {
+    console.log(`Staged ${path.relative(ROOT, stageDir)}`);
+    process.exit(0);
+  }
+
   fs.mkdirSync(DIST, { recursive: true });
   const archiveName = `wuwa-map-progress-${manifest.version}.xpi`;
   const archivePath = path.join(DIST, archiveName);
@@ -79,10 +147,12 @@ try {
   const entries = fs.readdirSync(stageDir).sort();
   execFileSync("zip", ["-r", "-X", "-q", archivePath, ...entries], { cwd: stageDir });
 
-  const hash = crypto.createHash("sha256").update(fs.readFileSync(archivePath)).digest("hex");
+  const hash = sha256File(archivePath);
   fs.writeFileSync(path.join(DIST, "SHA256SUMS"), `${hash}  ${archiveName}\n`, "utf8");
 
   console.log(`Built ${path.relative(ROOT, archivePath)} (${hash})`);
 } finally {
-  fs.rmSync(stageDir, { recursive: true, force: true });
+  if (!keepStage) {
+    fs.rmSync(stageDir, { recursive: true, force: true });
+  }
 }

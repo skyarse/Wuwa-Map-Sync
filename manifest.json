@@ -7,6 +7,7 @@
     "gecko": {
       "id": "wuwa-map-progress@wuwabuild.local",
       "strict_min_version": "140.0",
+      "update_url": "https://github.com/skyarse/Wuwa-Map-Sync/releases/latest/download/updates.json",
       "data_collection_permissions": {
         "required": [
           "none"

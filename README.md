@@ -60,9 +60,9 @@ WuWa Map Progress — расширение для настольного Firefox
 Адрес сервера и ключ хранятся только локально в `browser.storage.local` профиля Firefox и не
 попадают в код или экспорт.
 
-## Сборка `.xpi`
+## Сборка и автоподпись `.xpi`
 
-Собрать чистый архив расширения без тестов и документации:
+Собрать чистый архив расширения без тестов и документации локально:
 
 ```bash
 node scripts/package.mjs
@@ -71,8 +71,26 @@ node scripts/package.mjs
 Результат появится в `dist/wuwa-map-progress-<version>.xpi` вместе с `dist/SHA256SUMS`.
 Если локального `oauth-config.js` нет, скрипт подставит безопасную заглушку из
 `oauth-config.example.js` (синхронизация через n8n и локальные JSON-функции при этом
-работают полностью). В GitHub Actions тот же артефакт собирается автоматически в workflow
-`Checks`.
+работают полностью). В GitHub Actions workflow `Checks` автоматически собирает `.xpi`
+и проверяет его через `web-ext lint --self-hosted`.
+
+### Постоянная установка с автоподписью Mozilla (unlisted)
+
+Обычный Firefox требует подпись Mozilla для постоянной установки. Чтобы не отправлять
+архив вручную каждый раз, в репозитории настроен workflow `Sign & Release XPI`:
+
+1. Один раз откройте [страницу API-ключей Mozilla](https://addons.mozilla.org/developers/addon/api/key/),
+   войдите в аккаунт Mozilla и сгенерируйте пару ключей (`JWT issuer` и `JWT secret`).
+2. Добавьте их в GitHub → `Settings → Secrets and variables → Actions`:
+   - `AMO_JWT_ISSUER` — значение `JWT issuer`
+   - `AMO_JWT_SECRET` — значение `JWT secret`
+   - *(опционально, только для запасного Google Drive)* `WUWA_OAUTH_CLIENT_ID` и `WUWA_OAUTH_CLIENT_SECRET`
+3. Запустите workflow **Sign & Release XPI** вручную (или запушьте тег `v<version>`,
+   совпадающий с `version` в `manifest.json`). При каждом новом подписании версию в
+   `manifest.json` нужно увеличивать — Mozilla не подписывает одну и ту же версию повторно.
+4. Скачайте `wuwa-map-progress-<version>-signed.xpi` из GitHub Releases и перетащите файл
+   в окно Firefox. Дальше Firefox сможет автоматически подтягивать новые подписанные
+   версии через `updates.json` из последнего релиза.
 
 ## Настройка Google для разработчика (запасной вариант)
 

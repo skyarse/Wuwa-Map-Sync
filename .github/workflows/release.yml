@@ -1,0 +1,122 @@
+name: Sign & Release XPI
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish GitHub Release with signed XPI and updates.json
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-sign
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sign-and-release:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run unit tests
+        run: node --test tests/*.test.cjs
+
+      - name: Validate signing secrets and version
+        id: meta
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ -z "$AMO_JWT_ISSUER" ] || [ -z "$AMO_JWT_SECRET" ]; then
+            echo "::error::Missing AMO_JWT_ISSUER or AMO_JWT_SECRET repository secrets."
+            exit 1
+          fi
+          VERSION=$(node -p "JSON.parse(require('node:fs').readFileSync('manifest.json', 'utf8')).version")
+          TAG="v${VERSION}"
+          if [ "$REF_TYPE" = "tag" ] && [ "$REF_NAME" != "$TAG" ]; then
+            echo "::error::Tag $REF_NAME does not match manifest.json version $VERSION ($TAG)."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Stage extension files
+        env:
+          WUWA_OAUTH_CLIENT_ID: ${{ secrets.WUWA_OAUTH_CLIENT_ID }}
+          WUWA_OAUTH_CLIENT_SECRET: ${{ secrets.WUWA_OAUTH_CLIENT_SECRET }}
+        run: node scripts/package.mjs --stage-dir dist/stage --stage-only
+
+      - name: Lint staged extension
+        run: npx --yes web-ext@10.10.0 lint --self-hosted --source-dir dist/stage
+
+      - name: Sign unlisted XPI via Mozilla AMO
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          npx --yes web-ext@10.10.0 sign \
+            --channel=unlisted \
+            --source-dir dist/stage \
+            --artifacts-dir dist/signed \
+            --api-key "$AMO_JWT_ISSUER" \
+            --api-secret "$AMO_JWT_SECRET" \
+            --no-input \
+            --approval-timeout 600000
+
+      - name: Prepare release assets and updates.json
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p dist/release
+          SIGNED_SRC=$(find dist/signed -maxdepth 1 -name '*.xpi' | head -n 1)
+          if [ -z "$SIGNED_SRC" ]; then
+            echo "::error::No signed .xpi produced by web-ext sign."
+            exit 1
+          fi
+          SIGNED_NAME="wuwa-map-progress-${VERSION}-signed.xpi"
+          SIGNED_PATH="dist/release/${SIGNED_NAME}"
+          cp "$SIGNED_SRC" "$SIGNED_PATH"
+          DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${TAG}/${SIGNED_NAME}"
+          node scripts/package.mjs \
+            --updates-json "$SIGNED_PATH" \
+            --download-url "$DOWNLOAD_URL" \
+            --out dist/release/updates.json
+          (cd dist/release && sha256sum "$SIGNED_NAME" updates.json > SHA256SUMS)
+          cat dist/release/SHA256SUMS
+
+      - name: Upload signed XPI artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wuwa-map-progress-signed-xpi
+          path: dist/release/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.publish_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/release/* --clobber
+          else
+            gh release create "$TAG" dist/release/* \
+              --title "WuWa Map Progress ${VERSION}" \
+              --generate-notes
+          fi
