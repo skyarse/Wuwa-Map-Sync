@@ -159,9 +159,10 @@ function pickFile(mode) {
   els.file.click();
 }
 
-// Firefox closes the toolbar popup when the file dialog opens,
-// so import runs from the same page opened in a normal tab.
+// Firefox closes the toolbar popup when focus leaves or a permission/file dialog opens,
+// so imports and server/Drive setup run from the same page opened in a normal tab.
 const IN_TAB = new URLSearchParams(location.search).has("tab");
+if (IN_TAB && document.body?.dataset) document.body.dataset.tab = "1";
 
 async function startImport(mode) {
   if (IN_TAB) {
@@ -235,6 +236,7 @@ const tabDriveBtn = document.querySelector("#tab-drive");
 const panelWebhook = document.querySelector("#panel-webhook");
 const panelDrive = document.querySelector("#panel-drive");
 const webhookLine = document.querySelector("#webhook-line");
+const webhookFields = document.querySelector("#webhook-fields");
 const webhookUrl = document.querySelector("#webhook-url");
 const webhookToken = document.querySelector("#webhook-token");
 const webhookConnectBtn = document.querySelector("#webhook-connect");
@@ -306,6 +308,7 @@ async function renderDrive() {
   disconnectBtn.disabled = !status.connected && !syncBusy;
 
   const wStatus = stored.webhookStatus || {};
+  webhookFields.hidden = !IN_TAB;
   if (stored.webhookConfig && !webhookInputsHydrated) {
     webhookUrl.value = stored.webhookConfig.url || "";
     webhookToken.value = stored.webhookConfig.token || "";
@@ -314,7 +317,9 @@ async function renderDrive() {
   webhookLine.textContent = wStatus.error || (wStatus.syncing ? "Синхронизация…" : wStatus.connected ?
     "Подключено" + (wStatus.lastSync ? " · " + formatWhen(wStatus.lastSync) : " · ещё не синхронизировано") : "Не подключён");
   webhookLine.dataset.kind = wStatus.error ? "bad" : "";
-  webhookConnectBtn.textContent = wStatus.connected ? "Сохранить и проверить" : "Подключить сервер";
+  webhookConnectBtn.textContent = IN_TAB
+    ? (wStatus.connected ? "Сохранить и проверить" : "Подключить сервер")
+    : (wStatus.connected ? "Изменить сервер во вкладке" : "Настроить сервер во вкладке");
   webhookConnectBtn.disabled = syncBusy || wStatus.syncing;
   webhookSyncBtn.disabled = syncBusy || !wStatus.connected || wStatus.syncing;
   webhookDisconnectBtn.disabled = !wStatus.connected && !syncBusy;
@@ -352,6 +357,11 @@ tabWebhookBtn.addEventListener("click", () => switchProvider("webhook"));
 tabDriveBtn.addEventListener("click", () => switchProvider("drive"));
 
 webhookConnectBtn.addEventListener("click", async () => {
+  if (!IN_TAB) {
+    await browser.tabs.create({ url: browser.runtime.getURL("popup.html?tab=1") });
+    window.close();
+    return;
+  }
   let config;
   try {
     config = globalThis.WuwaWebhook.normalizeConfig({
