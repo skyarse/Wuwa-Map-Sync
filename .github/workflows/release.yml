@@ -45,6 +45,7 @@ jobs:
 
       - name: Validate signing secrets and version
         id: meta
+        shell: bash
         env:
           AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
@@ -61,8 +62,17 @@ jobs:
             echo "::error::Tag $REF_NAME does not match manifest.json version $VERSION ($TAG)."
             exit 1
           fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          BUILD_SHA=$(git rev-parse HEAD)
+          TAG_SHA=$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | awk 'END {print $1}')
+          if [[ -n "$TAG_SHA" && "$TAG_SHA" != "$BUILD_SHA" ]]; then
+            echo "::error::Existing tag $TAG does not point to the checked-out commit."
+            exit 1
+          fi
+          {
+            echo "sha=$BUILD_SHA"
+            echo "version=$VERSION"
+            echo "tag=$TAG"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Stage extension files
         env:
@@ -132,15 +142,23 @@ jobs:
 
       - name: Publish GitHub Release
         if: github.event_name == 'push' || inputs.publish_release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          BUILD_SHA: ${{ steps.meta.outputs.sha }}
           TAG: ${{ steps.meta.outputs.tag }}
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
+          TAG_SHA=$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | awk 'END {print $1}')
+          if [[ -n "$TAG_SHA" && "$TAG_SHA" != "$BUILD_SHA" ]]; then
+            echo "::error::Tag $TAG moved during signing."
+            exit 1
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/release/* --clobber
           else
             gh release create "$TAG" dist/release/* \
+              --target "$BUILD_SHA" \
               --title "WuWa Map Progress ${VERSION}" \
               --generate-notes
           fi

@@ -63,10 +63,6 @@
     return normalizeFound(list);
   }
 
-  function mergeFound(current, incoming) {
-    return normalizeFound([].concat(current || [], incoming || []));
-  }
-
   function sameFound(a, b) {
     if (!a || !b || a.length !== b.length) return false;
     const seen = new Set(a);
@@ -80,7 +76,7 @@
       counts.set(mapId, (counts.get(mapId) || 0) + 1);
     }
     return [...counts.entries()]
-      .map(([id, count]) => ({ id, name: MAP_NAMES[id] || id, count }))
+      .map(([id, count]) => ({ id, name: Object.hasOwn(MAP_NAMES, id) ? MAP_NAMES[id] : id, count }))
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
   }
 
@@ -99,7 +95,6 @@
     MAP_NAMES,
     normalizeFound,
     parseProgressFile,
-    mergeFound,
     sameFound,
     summarize,
     exportPayload,

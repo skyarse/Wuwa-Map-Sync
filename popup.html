@@ -162,6 +162,7 @@
       </div>
       <section aria-labelledby="sync-heading">
         <h2 id="sync-heading">Облачная синхронизация</h2>
+        <p id="active-provider" role="status"></p>
         <div class="tabs" role="group" aria-label="Способ синхронизации">
           <button id="tab-webhook" type="button" aria-pressed="true">Свой сервер (n8n)</button>
           <button id="tab-drive" type="button" aria-pressed="false">Google Drive</button>
@@ -175,11 +176,12 @@
             </div>
             <div class="field">
               <label for="webhook-token">Ключ доступа (X-Sync-Token)</label>
-              <input id="webhook-token" type="password" placeholder="Секретный ключ Header Auth" autocomplete="off" spellcheck="false" />
+              <input id="webhook-token" type="password" placeholder="Введите ключ для подключения" autocomplete="off" spellcheck="false" />
             </div>
           </div>
           <div class="actions">
             <button id="webhook-connect" type="button">Подключить сервер</button>
+            <button id="webhook-activate" type="button" hidden>Включить автосинхронизацию с сервером</button>
             <button id="webhook-sync" type="button" disabled>Синхронизировать сейчас</button>
             <button id="webhook-disconnect" type="button" disabled>Отключить сервер</button>
           </div>
@@ -189,8 +191,9 @@
           <p id="drive-line" role="status">Проверяю подключение…</p>
           <div class="actions">
             <button id="drive-connect" type="button">Подключить Google Drive</button>
+            <button id="drive-activate" type="button" hidden>Включить автосинхронизацию с Drive</button>
             <button id="drive-sync" type="button" disabled>Синхронизировать сейчас</button>
-            <button id="drive-disconnect" type="button" disabled>Отключить синхронизацию</button>
+            <button id="drive-disconnect" type="button" disabled>Отключить Google Drive</button>
           </div>
           <p class="hint">Запасной вариант: двусторонняя синхронизация раз в минуту через закрытую папку приложения Google Drive.</p>
         </div>

@@ -73,9 +73,11 @@ function renderRegions(found) {
 }
 
 function render() {
-  const { page, backup, tab } = view;
+  const { page, backup, tab, readError } = view;
   if (!tab) {
     els.pageLine.textContent = "Сайт не открыт. Копия ниже останется в расширении.";
+  } else if (readError) {
+    els.pageLine.textContent = "Не удалось прочитать карту. Доступны сохранённые копии.";
   } else if (page == null) {
     els.pageLine.textContent = "На сайте отметок ещё нет.";
   } else {
@@ -94,7 +96,7 @@ function render() {
       (when ? " · " + when : "");
   }
 
-  const shown = page != null ? page : (backup && backup.found) || [];
+  const shown = backup?.found || page || [];
   renderRegions(shown);
   els.exportBtn.disabled = shown.length === 0;
   els.restoreBtn.disabled = !backup || backup.found.length === 0;
@@ -114,14 +116,16 @@ async function refresh() {
     browser.storage.local.get("backup"),
   ]);
   let page = null;
+  let readError = false;
   if (tab) {
     try {
       page = await readFromTab(tab);
     } catch (error) {
+      readError = true;
       setStatus(error.message || "Не удалось прочитать карту", "bad");
     }
   }
-  view = { page, backup: stored.backup || null, tab };
+  view = { page, backup: stored.backup || null, tab, readError };
   render();
 }
 
@@ -140,17 +144,28 @@ function download(found) {
 }
 
 async function applyFound(found, label, mode = "replace") {
-  const result = await browser.runtime.sendMessage({ type: "progress-apply", found, mode });
+  const result = await browser.runtime.sendMessage({ type: "progress-apply", found, mode, repair: mode === "replace" });
   if (result?.error) throw new Error(result.error);
   setStatus(label + " Отметки появятся на открытой карте в течение пары секунд.", "ok");
   await refresh();
 }
 
-els.exportBtn.addEventListener("click", () => {
-  const found = view.page != null ? view.page : view.backup && view.backup.found;
-  if (!found || !found.length) return;
-  download(found);
-  setStatus("Файл сохранён.", "ok");
+els.exportBtn.addEventListener("click", async () => {
+  try {
+    const result = await browser.runtime.sendMessage({ type: "progress-export" });
+    let found = result?.found;
+    if (result?.error) {
+      const { backup } = await browser.storage.local.get("backup");
+      if (!backup?.found?.length) throw new Error(result.error);
+      if (!confirm(result.error + "\nСкачать последнюю сохранённую копию (" + backup.found.length + ")?")) return;
+      found = backup.found;
+    }
+    if (!found?.length) throw new Error("Нет отметок для экспорта");
+    download(found);
+    setStatus("Скачивание началось.", "ok");
+  } catch (error) {
+    setStatus(error.message || "Не удалось экспортировать отметки", "bad");
+  }
 });
 
 function pickFile(mode) {
@@ -188,7 +203,7 @@ els.file.addEventListener("change", async () => {
   }
   if (importMode === "replace") {
     const ok = confirm(
-      "Заменить отметки на сайте этим файлом (" + found.length + ")? Карта перезагрузится."
+      "Заменить все отметки этим файлом (" + found.length + ")? Повреждённые списки также будут заменены. Карта перезагрузится."
     );
     if (!ok) return;
     try {
@@ -206,12 +221,12 @@ els.file.addEventListener("change", async () => {
 });
 
 els.restoreBtn.addEventListener("click", async () => {
-  const backup = view.backup;
+  const { backup } = await browser.storage.local.get("backup");
   if (!backup || !backup.found.length) return;
   const ok = confirm(
     "Подставить копию из расширения (" +
       backup.found.length +
-      ") вместо отметок на сайте? Карта перезагрузится."
+      ") вместо отметок на сайте? Повреждённые списки также будут заменены. Карта перезагрузится."
   );
   if (!ok) return;
   try {
@@ -225,6 +240,7 @@ browser.storage.onChanged.addListener((changes, area) => {
   if (area !== "local" || !changes.backup) return;
   view.backup = changes.backup.newValue || null;
   render();
+  refresh().catch((error) => setStatus(error.message, "bad"));
 });
 
 initialize().catch((error) => {
@@ -235,6 +251,9 @@ const tabWebhookBtn = document.querySelector("#tab-webhook");
 const tabDriveBtn = document.querySelector("#tab-drive");
 const panelWebhook = document.querySelector("#panel-webhook");
 const panelDrive = document.querySelector("#panel-drive");
+const activeLine = document.querySelector("#active-provider");
+const activateWebhookBtn = document.querySelector("#webhook-activate");
+const activateDriveBtn = document.querySelector("#drive-activate");
 const webhookLine = document.querySelector("#webhook-line");
 const webhookFields = document.querySelector("#webhook-fields");
 const webhookUrl = document.querySelector("#webhook-url");
@@ -250,7 +269,7 @@ const rescueBtn = document.querySelector("#rescue");
 const historyList = document.querySelector("#history");
 let syncBusy = false;
 let selectedProvider = "webhook";
-let webhookInputsHydrated = false;
+let savedUrl = null;
 
 function savedSnapshots(stored) {
   if (Array.isArray(stored.backupHistory) && stored.backupHistory.length) return stored.backupHistory;
@@ -285,34 +304,33 @@ function renderHistory(history) {
 }
 
 async function renderDrive() {
-  const stored = await browser.storage.local.get([
-    "driveStatus",
-    "webhookStatus",
-    "webhookConfig",
-    "syncProvider",
-    "beforeSync",
-    "backupHistory",
+  const [info, stored] = await Promise.all([
+    browser.runtime.sendMessage({ type: "sync-info" }),
+    browser.storage.local.get(["beforeSync", "backupHistory"]),
   ]);
-  if (stored.syncProvider === "webhook" || stored.syncProvider === "drive") {
-    selectedProvider = stored.syncProvider;
-  }
+  if (info?.error) throw new Error(info.error);
   renderProviderTabs();
 
-  const status = stored.driveStatus || {};
+  const { driveStatus: status, webhookStatus: wStatus, provider: active } = info;
+  activeLine.textContent = active ? "Автосинхронизация через " + (active === "drive" ? "Google Drive" : "n8n") :
+    "Автосинхронизация выключена";
+  activateWebhookBtn.hidden = !wStatus.connected || active === "webhook";
+  activateDriveBtn.hidden = !status.connected || active === "drive";
+  activateWebhookBtn.disabled = activateDriveBtn.disabled = syncBusy || status.syncing || wStatus.syncing;
   driveLine.textContent = status.error || (status.syncing ? "Синхронизация…" : status.connected ?
     "Подключено" + (status.lastSync ? " · " + formatWhen(status.lastSync) : " · ещё не синхронизировано") : "Не подключён");
   driveLine.dataset.kind = status.error ? "bad" : "";
   connectBtn.textContent = status.connected ? "Войти в Google повторно" : "Подключить Google Drive";
   connectBtn.disabled = syncBusy || status.syncing;
   syncBtn.disabled = syncBusy || !status.connected || status.syncing;
-  disconnectBtn.disabled = !status.connected && !syncBusy;
+  disconnectBtn.disabled = !status.connected;
 
-  const wStatus = stored.webhookStatus || {};
   webhookFields.hidden = !IN_TAB;
-  if (stored.webhookConfig && !webhookInputsHydrated) {
-    webhookUrl.value = stored.webhookConfig.url || "";
-    webhookToken.value = stored.webhookConfig.token || "";
-    webhookInputsHydrated = true;
+  const url = info.webhookUrl;
+  if (savedUrl !== url) {
+    savedUrl = url;
+    webhookUrl.value = url;
+    webhookToken.value = "";
   }
   webhookLine.textContent = wStatus.error || (wStatus.syncing ? "Синхронизация…" : wStatus.connected ?
     "Подключено" + (wStatus.lastSync ? " · " + formatWhen(wStatus.lastSync) : " · ещё не синхронизировано") : "Не подключён");
@@ -322,7 +340,7 @@ async function renderDrive() {
     : (wStatus.connected ? "Изменить сервер во вкладке" : "Настроить сервер во вкладке");
   webhookConnectBtn.disabled = syncBusy || wStatus.syncing;
   webhookSyncBtn.disabled = syncBusy || !wStatus.connected || wStatus.syncing;
-  webhookDisconnectBtn.disabled = !wStatus.connected && !syncBusy;
+  webhookDisconnectBtn.disabled = !wStatus.connected;
 
   const history = savedSnapshots(stored);
   rescueBtn.hidden = history.length === 0;
@@ -331,12 +349,12 @@ async function renderDrive() {
 
 async function syncAction(message, fallbackError) {
   syncBusy = true;
-  await renderDrive();
   try {
+    await renderDrive();
     const result = await browser.runtime.sendMessage(message);
     if (result?.error) throw new Error(result.error);
-    const isDisconnect = message.type === "drive-disconnect" || message.type === "webhook-disconnect";
-    setStatus(isDisconnect ? "Синхронизация отключена. Копии сохранены." : "Готово.", "ok");
+    if (message.type === "webhook-disconnect") webhookToken.value = "";
+    setStatus(message.type.endsWith("-disconnect") ? "Сервис отключён. Копии сохранены." : "Готово.", "ok");
     await refresh();
   } catch (error) {
     setStatus(error.message || fallbackError, "bad");
@@ -346,19 +364,20 @@ async function syncAction(message, fallbackError) {
   }
 }
 
-async function switchProvider(provider) {
+function switchProvider(provider) {
   selectedProvider = provider;
   renderProviderTabs();
-  const result = await browser.runtime.sendMessage({ type: "sync-provider-set", provider });
-  if (result?.error) setStatus(result.error, "bad");
 }
 
 tabWebhookBtn.addEventListener("click", () => switchProvider("webhook"));
 tabDriveBtn.addEventListener("click", () => switchProvider("drive"));
+activateWebhookBtn.addEventListener("click", () => syncAction({ type: "sync-provider-set", provider: "webhook" }, "Не удалось выбрать сервер"));
+activateDriveBtn.addEventListener("click", () => syncAction({ type: "sync-provider-set", provider: "drive" }, "Не удалось выбрать Drive"));
+webhookUrl.addEventListener("input", () => { webhookToken.value = ""; });
 
 webhookConnectBtn.addEventListener("click", async () => {
   if (!IN_TAB) {
-    await browser.tabs.create({ url: browser.runtime.getURL("popup.html?tab=1") });
+    await browser.tabs.create({ url: browser.runtime.getURL("popup.html?tab=1&provider=webhook") });
     window.close();
     return;
   }
@@ -381,7 +400,7 @@ webhookConnectBtn.addEventListener("click", async () => {
       setStatus("Без разрешения Firefox на доступ к домену синхронизация недоступна.", "bad");
       return;
     }
-    webhookInputsHydrated = true;
+    webhookToken.value = "";
     await syncAction({ type: "webhook-connect", config }, "Не удалось подключить сервер");
   } catch (error) {
     setStatus(error.message || "Не удалось подключить сервер", "bad");
@@ -392,7 +411,7 @@ webhookDisconnectBtn.addEventListener("click", () => syncAction({ type: "webhook
 
 connectBtn.addEventListener("click", async () => {
   if (!IN_TAB) {
-    await browser.tabs.create({ url: browser.runtime.getURL("popup.html?tab=1") });
+    await browser.tabs.create({ url: browser.runtime.getURL("popup.html?tab=1&provider=drive") });
     window.close();
     return;
   }
@@ -413,6 +432,7 @@ rescueBtn.addEventListener("click", async () => {
   if (history[0]) download(history[0].found);
 });
 browser.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.webhookConfig) webhookToken.value = "";
   if (area === "local" && (changes.driveStatus || changes.webhookStatus || changes.webhookConfig ||
       changes.syncProvider || changes.beforeSync || changes.backupHistory)) {
     renderDrive().catch(() => {});
@@ -421,10 +441,9 @@ browser.storage.onChanged.addListener((changes, area) => {
 
 async function initialize() {
   const result = await browser.runtime.sendMessage({ type: "progress-init" });
-  if (result?.error) throw new Error(result.error);
-  if (result?.provider === "webhook" || result?.provider === "drive") {
-    selectedProvider = result.provider;
-  }
+  const provider = new URLSearchParams(location.search).get("provider") || result?.provider;
+  if (provider === "webhook" || provider === "drive") selectedProvider = provider;
   await refresh();
   await renderDrive();
+  if (result?.warning || result?.error) setStatus(result.warning || result.error, "bad");
 }

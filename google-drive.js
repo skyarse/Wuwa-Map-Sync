@@ -126,16 +126,16 @@
 
     async read(id) {
       const response = await this.call(API + "/" + encodeURIComponent(id) + "?alt=media");
-      const text = await response.text();
-      if (text.length > 16 * 1024 * 1024) throw new Error("Файл синхронизации слишком большой");
+      const text = await root.WuwaSync.readText(response);
       try { return root.WuwaSync.validate(JSON.parse(text)); }
       catch { throw new Error("Повреждён файл синхронизации в Drive. Данные не перезаписаны."); }
     }
 
     async write(id, payload) {
+      const json = root.WuwaSync.checkSize(JSON.stringify(payload));
       if (id) {
         await this.call(UPLOAD + "/" + encodeURIComponent(id) + "?uploadType=media", {
-          method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+          method: "PATCH", headers: { "Content-Type": "application/json" }, body: json,
         });
         return id;
       }
@@ -143,7 +143,7 @@
       const metadata = { name: PREFIX + payload.device + ".json", parents: ["appDataFolder"],
         mimeType: "application/json", appProperties: { app: root.WuwaSync.APP, device: payload.device } };
       const body = "--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + JSON.stringify(metadata) +
-        "\r\n--" + boundary + "\r\nContent-Type: application/json\r\n\r\n" + JSON.stringify(payload) + "\r\n--" + boundary + "--\r\n";
+        "\r\n--" + boundary + "\r\nContent-Type: application/json\r\n\r\n" + json + "\r\n--" + boundary + "--\r\n";
       const data = await (await this.call(UPLOAD + "?uploadType=multipart&fields=id", {
         method: "POST", headers: { "Content-Type": "multipart/related; boundary=" + boundary }, body,
       })).json();

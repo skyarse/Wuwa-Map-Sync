@@ -2,6 +2,7 @@
   const P = root.WuwaProgress;
   const APP = "wuwa-map-progress";
   const MAX_RECORDS = 100000;
+  const MAX_BYTES = 16 * 1024 * 1024;
   const validDevice = (id) => typeof id === "string" && /^[a-zA-Z0-9-]{1,80}$/.test(id);
   const validId = (id) => typeof id === "string" && id.length <= 512 && id.trim() === id && id.includes("::");
 
@@ -16,10 +17,18 @@
     return Object.keys(state.records).filter((id) => state.records[id][0]).sort();
   }
 
+  function checkCapacity(state, ids) {
+    let count = Object.keys(state.records).length;
+    for (const id of ids) if (!Object.hasOwn(state.records, id)) count++;
+    if (count > MAX_RECORDS) throw new Error("Превышен лимит 100 000 точек с учётом снятых отметок");
+  }
+
   function edit(state, changes) {
     const next = changes.filter(([id, present]) => (state.records[id]?.[0] || false) !== present);
     if (!next.length) return false;
-    if (++state.clock >= 2 ** 48) throw new Error("Счётчик изменений исчерпан");
+    checkCapacity(state, next.map(([id]) => id));
+    if (state.clock + 1 >= 2 ** 48) throw new Error("Счётчик изменений исчерпан");
+    state.clock++;
     for (const [id, present] of next) state.records[id] = [present, state.clock, state.device];
     return true;
   }
@@ -32,16 +41,19 @@
     const current = new Set(P.normalizeFound(incoming));
     const previous = state.pages[origin];
     const changes = [];
-    if (Array.isArray(previous)) {
-      const before = new Set(previous);
+    let changed;
+    if (previous !== undefined) {
+      // A new list after a known missing key represents taps, including re-checks.
+      const before = new Set(previous || []);
       for (const id of current) if (!before.has(id)) changes.push([id, true]);
       for (const id of before) if (!current.has(id)) changes.push([id, false]);
+      changed = edit(state, changes);
     } else {
-      for (const id of current) {
-        if (!Object.hasOwn(state.records, id)) state.records[id] = [true, 0, state.device];
-      }
+      const seed = [...current].filter((id) => !Object.hasOwn(state.records, id));
+      checkCapacity(state, seed);
+      for (const id of seed) state.records[id] = [true, 0, state.device];
+      changed = seed.length > 0;
     }
-    const changed = edit(state, changes);
     state.pages[origin] = [...current];
     return changed;
   }
@@ -64,7 +76,7 @@
   function validate(data) {
     if (!data || data.app !== APP || data.version !== 2 || !validDevice(data.device) ||
         !Array.isArray(data.records) || data.records.length > MAX_RECORDS) {
-      throw new Error("Неизвестный формат синхронизации в Google Drive");
+      throw new Error("Неизвестный формат синхронизации или превышен лимит точек");
     }
     const seen = new Set();
     for (const row of data.records) {
@@ -82,6 +94,7 @@
 
   function merge(state, data) {
     validate(data);
+    checkCapacity(state, data.records.map(([id]) => id));
     let changed = false;
     for (const [id, next] of data.records) {
       const current = state.records[id];
@@ -93,9 +106,33 @@
         changed = true;
       }
     }
-    if (Object.keys(state.records).length > MAX_RECORDS) throw new Error("Слишком много отметок");
     return changed;
   }
 
-  root.WuwaSync = { APP, create, found, edit, observe, replace, payload, validate, merge };
+  function checkSize(text) {
+    if (new TextEncoder().encode(text).length > MAX_BYTES) {
+      throw new Error("Размер данных синхронизации превышает 16 МиБ");
+    }
+    return text;
+  }
+
+  async function readText(response) {
+    if (!response.body) return "";
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    let size = 0, text = "";
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return text + decoder.decode();
+        size += value.byteLength;
+        if (size > MAX_BYTES) throw new Error("Размер ответа превышает 16 МиБ");
+        text += decoder.decode(value, { stream: true });
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+  }
+
+  root.WuwaSync = { APP, create, found, edit, observe, replace, payload, validate, merge, checkSize, readText };
 })(globalThis);

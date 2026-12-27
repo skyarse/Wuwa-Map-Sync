@@ -28,14 +28,14 @@
     parsed.hash = "";
     return {
       url: parsed.href,
-      origin: parsed.origin,
       token,
       headerName,
     };
   }
 
   function hostPermission(config) {
-    return { origins: [config.origin + "/*"] };
+    // Firefox match patterns omit the port. Requests still use the full URL.
+    return { origins: ["https://" + new URL(config.url).hostname + "/*"] };
   }
 
   async function request(url, options = {}) {
@@ -43,11 +43,12 @@
       return await fetch(url, {
         ...options,
         credentials: "omit",
+        redirect: "error",
         cache: "no-store",
         signal: AbortSignal.timeout(30000),
       });
     } catch {
-      throw new Error("Нет связи с сервером синхронизации. Локальные изменения сохранены; повтор — автоматически.");
+      throw new Error("Нет связи с сервером синхронизации. Проверьте конечный HTTPS-адрес без перенаправлений.");
     }
   }
 
@@ -65,10 +66,28 @@
       };
     }
 
-    async pull() {
+    async *snapshots() {
+      let after = "";
+      let count = 0;
+      do {
+        const page = await this.pull(after);
+        for (const item of page.snapshots) {
+          if (++count > 1000) throw new Error("Слишком много снимков устройств на сервере");
+          yield item;
+        }
+        if (page.next == null) return;
+        if (typeof page.next !== "string" || page.next <= after || page.next !== page.snapshots.at(-1)?.device) {
+          throw new Error("Повреждён указатель следующей страницы синхронизации");
+        }
+        after = page.next;
+      } while (after);
+    }
+
+    async pull(after = "") {
       this.check();
       const target = new URL(this.config.url);
       target.searchParams.set("game", this.game);
+      target.searchParams.set("after", after);
       const res = await request(target.href, {
         method: "GET",
         headers: this.headers({ Accept: "application/json" }),
@@ -83,13 +102,10 @@
       if (!res.ok) {
         throw new Error("Ошибка сервера синхронизации: HTTP " + res.status);
       }
-      const text = await res.text();
-      if (text.length > 16 * 1024 * 1024) {
-        throw new Error("Ответ сервера синхронизации слишком большой");
-      }
+      const text = await root.WuwaSync.readText(res);
       let parsed;
       try {
-        parsed = text.trim() ? JSON.parse(text) : { snapshots: [] };
+        parsed = JSON.parse(text);
       } catch {
         throw new Error("Сервер вернул повреждённый JSON. Данные не перезаписаны.");
       }
@@ -105,10 +121,11 @@
         try {
           validated.push(root.WuwaSync.validate(item));
         } catch {
-          throw new Error("Повреждён снимок синхронизации на сервере. Данные не перезаписаны.");
+          const device = typeof item?.device === "string" && /^[a-zA-Z0-9-]{1,80}$/.test(item.device) ? " устройства " + item.device : "";
+          throw new Error("Повреждён снимок" + device + " на сервере. Данные не перезаписаны.");
         }
       }
-      return validated;
+      return { snapshots: validated, next: parsed.next };
     }
 
     async push(snapshot) {
@@ -116,11 +133,11 @@
       const res = await request(this.config.url, {
         method: "POST",
         headers: this.headers({ "Content-Type": "application/json", Accept: "application/json" }),
-        body: JSON.stringify({
+        body: root.WuwaSync.checkSize(JSON.stringify({
           game: this.game,
           device: snapshot.device,
           payload: snapshot,
-        }),
+        })),
       });
       this.check();
       if (res.status === 401 || res.status === 403) {
@@ -129,6 +146,10 @@
       if (!res.ok) {
         throw new Error("Ошибка сохранения на сервере: HTTP " + res.status);
       }
+      const text = await root.WuwaSync.readText(res);
+      let saved;
+      try { saved = JSON.parse(text)?.ok; } catch {}
+      if (saved !== true) throw new Error("Сервер не подтвердил сохранение отметок");
     }
   }
 

@@ -133,7 +133,7 @@
       "typeVersion": 2,
       "position": [288, 80],
       "parameters": {
-        "jsCode": "const raw = String($input.first().json.query?.game || 'wuwa').trim();\nconst valid = /^[a-z0-9-]{1,32}$/.test(raw);\nreturn [{ json: { valid, game: valid ? raw : '' } }];"
+        "jsCode": "const query = $input.first().json.query || {};\nconst game = String(query.game || 'wuwa').trim();\nconst paged = Object.hasOwn(query, 'after');\nconst after = paged ? query.after : '';\nconst valid = /^[a-z0-9-]{1,32}$/.test(game) &&\n  typeof after === 'string' && /^[a-zA-Z0-9-]{0,80}$/.test(after);\nreturn [{ json: { valid, game, after, paged } }];"
       }
     },
     {
@@ -176,9 +176,9 @@
       "alwaysOutputData": true,
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT payload FROM wuwa_map_sync WHERE game_id = $1 ORDER BY device_id;",
+        "query": "SELECT payload,\n  CASE WHEN $3::boolean AND lead(device_id) OVER (ORDER BY device_id COLLATE \"C\") IS NOT NULL\n       THEN device_id END AS cursor\nFROM wuwa_map_sync\nWHERE game_id = $1 AND device_id COLLATE \"C\" > COALESCE($2::text, '')\nORDER BY device_id COLLATE \"C\"\nLIMIT CASE WHEN $3::boolean THEN 1 END;",
         "options": {
-          "queryReplacement": "={{ [$json.game] }}"
+          "queryReplacement": "={{ [$json.game, $json.after, $json.paged] }}"
         }
       },
       "credentials": {
@@ -195,7 +195,7 @@
       "typeVersion": 2,
       "position": [864, 80],
       "parameters": {
-        "jsCode": "const snapshots = $input.all().map((item) => item.json.payload).filter((p) => p && typeof p === 'object');\nreturn [{ json: { snapshots } }];"
+        "jsCode": "const rows = $input.all().map(item => item.json);\nconst snapshots = rows.filter(row => Object.hasOwn(row, 'payload')).map(row => row.payload);\nconst next = rows[0]?.cursor;\nreturn [{ json: next ? { snapshots, next } : { snapshots } }];"
       }
     },
     {
@@ -254,7 +254,7 @@
       "typeVersion": 2,
       "position": [288, 592],
       "parameters": {
-        "jsCode": "const body = $input.first().json.body || {};\nconst game = String(body.game || 'wuwa').trim();\nconst device = String(body.device || '').trim();\nconst payload = body.payload;\nconst validGame = /^[a-z0-9-]{1,32}$/.test(game);\nconst validDevice = /^[a-zA-Z0-9-]{1,80}$/.test(device);\nconst validPayload = Boolean(\n  payload &&\n  payload.app === 'wuwa-map-progress' &&\n  payload.version === 2 &&\n  payload.device === device &&\n  Array.isArray(payload.records) &&\n  payload.records.length <= 100000\n);\nconst serialized = validPayload ? JSON.stringify(payload) : '';\nconst valid = validGame && validDevice && validPayload && serialized.length <= 16 * 1024 * 1024;\nreturn [{ json: { valid, game, device, serialized } }];"
+        "jsCode": "const body = $input.first().json.body || {};\nconst game = String(body.game || 'wuwa').trim();\nconst { device, payload } = body;\nconst validDevice = id => typeof id === 'string' && /^[a-zA-Z0-9-]{1,80}$/.test(id);\nconst seen = new Set();\nfunction validRecord(row) {\n  if (!Array.isArray(row) || row.length !== 2) return false;\n  const [id, value] = row;\n  if (typeof id !== 'string' || id.length > 512 || id.trim() !== id ||\n      !id.includes('::') || seen.has(id)) return false;\n  seen.add(id);\n  return Array.isArray(value) && value.length === 3 && typeof value[0] === 'boolean' &&\n    Number.isSafeInteger(value[1]) && value[1] >= 0 && value[1] < 2 ** 48 && validDevice(value[2]);\n}\nconst valid = /^[a-z0-9-]{1,32}$/.test(game) && validDevice(device) &&\n  payload?.app === 'wuwa-map-progress' && payload.version === 2 && payload.device === device &&\n  Array.isArray(payload.records) && payload.records.length <= 100000 &&\n  payload.records.every(validRecord) && Buffer.byteLength(JSON.stringify(body), 'utf8') <= 16 * 1024 * 1024;\nconst serialized = valid ? JSON.stringify(payload) : '';\nreturn [{ json: { valid, game, device, serialized } }];"
       }
     },
     {
@@ -455,8 +455,8 @@
   "settings": {
     "executionOrder": "v1",
     "saveDataSuccessExecution": "none",
-    "saveDataErrorExecution": "all",
-    "saveManualExecutions": true
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false
   },
   "active": false
 }
