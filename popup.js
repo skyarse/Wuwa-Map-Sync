@@ -146,8 +146,8 @@ function download(found) {
 async function applyFound(found, label, mode = "replace") {
   const result = await browser.runtime.sendMessage({ type: "progress-apply", found, mode, repair: mode === "replace" });
   if (result?.error) throw new Error(result.error);
-  setStatus(label + " Отметки появятся на открытой карте в течение пары секунд.", "ok");
   await refresh();
+  setStatus(result.warning || label, result.warning ? "bad" : "ok");
 }
 
 els.exportBtn.addEventListener("click", async () => {
@@ -312,14 +312,15 @@ async function renderDrive() {
   renderProviderTabs();
 
   const { driveStatus: status, webhookStatus: wStatus, provider: active } = info;
-  activeLine.textContent = active ? "Автосинхронизация через " + (active === "drive" ? "Google Drive" : "n8n") :
-    "Автосинхронизация выключена";
+  activeLine.textContent = info.alarmWarning || (active ? "Автосинхронизация через " + (active === "drive" ? "Google Drive" : "n8n") :
+    "Автосинхронизация выключена");
+  activeLine.dataset.kind = info.alarmWarning ? "bad" : "";
   activateWebhookBtn.hidden = !wStatus.connected || active === "webhook";
   activateDriveBtn.hidden = !status.connected || active === "drive";
   activateWebhookBtn.disabled = activateDriveBtn.disabled = syncBusy || status.syncing || wStatus.syncing;
-  driveLine.textContent = status.error || (status.syncing ? "Синхронизация…" : status.connected ?
+  driveLine.textContent = status.error || status.warning || (status.syncing ? "Синхронизация…" : status.connected ?
     "Подключено" + (status.lastSync ? " · " + formatWhen(status.lastSync) : " · ещё не синхронизировано") : "Не подключён");
-  driveLine.dataset.kind = status.error ? "bad" : "";
+  driveLine.dataset.kind = status.error || status.warning ? "bad" : "";
   connectBtn.textContent = status.connected ? "Войти в Google повторно" : "Подключить Google Drive";
   connectBtn.disabled = syncBusy || status.syncing;
   syncBtn.disabled = syncBusy || !status.connected || status.syncing;
@@ -332,9 +333,9 @@ async function renderDrive() {
     webhookUrl.value = url;
     webhookToken.value = "";
   }
-  webhookLine.textContent = wStatus.error || (wStatus.syncing ? "Синхронизация…" : wStatus.connected ?
+  webhookLine.textContent = wStatus.error || wStatus.warning || (wStatus.syncing ? "Синхронизация…" : wStatus.connected ?
     "Подключено" + (wStatus.lastSync ? " · " + formatWhen(wStatus.lastSync) : " · ещё не синхронизировано") : "Не подключён");
-  webhookLine.dataset.kind = wStatus.error ? "bad" : "";
+  webhookLine.dataset.kind = wStatus.error || wStatus.warning ? "bad" : "";
   webhookConnectBtn.textContent = IN_TAB
     ? (wStatus.connected ? "Сохранить и проверить" : "Подключить сервер")
     : (wStatus.connected ? "Изменить сервер во вкладке" : "Настроить сервер во вкладке");
@@ -354,8 +355,9 @@ async function syncAction(message, fallbackError) {
     const result = await browser.runtime.sendMessage(message);
     if (result?.error) throw new Error(result.error);
     if (message.type === "webhook-disconnect") webhookToken.value = "";
-    setStatus(message.type.endsWith("-disconnect") ? "Сервис отключён. Копии сохранены." : "Готово.", "ok");
     await refresh();
+    const success = message.type.endsWith("-disconnect") ? "Сервис отключён. Копии сохранены." : "Готово.";
+    setStatus(result.warning || success, result.warning ? "bad" : "ok");
   } catch (error) {
     setStatus(error.message || fallbackError, "bad");
   } finally {
@@ -434,7 +436,7 @@ rescueBtn.addEventListener("click", async () => {
 browser.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && changes.webhookConfig) webhookToken.value = "";
   if (area === "local" && (changes.driveStatus || changes.webhookStatus || changes.webhookConfig ||
-      changes.syncProvider || changes.beforeSync || changes.backupHistory)) {
+      changes.syncProvider || changes.alarmWarning || changes.beforeSync || changes.backupHistory)) {
     renderDrive().catch(() => {});
   }
 });

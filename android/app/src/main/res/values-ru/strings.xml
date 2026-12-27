@@ -11,6 +11,7 @@
   <string name="bad_key">Проверь ключ доступа</string>
   <string name="not_found">Вебхук не найден</string>
   <string name="server">Ошибка сервера</string>
+  <string name="unconfirmed">Сервер не подтвердил запись. Прогресс остался на телефоне.</string>
   <string name="storage_error">Ошибка записи. Проверь свободное место</string>
   <string name="page_error">Карта недоступна</string>
   <string name="webview_error">Обнови Android System WebView</string>
@@ -28,6 +29,10 @@
   <string name="no_history">Копия появится перед импортом или применением изменений с другого устройства.</string>
   <string name="restore">Вернуть</string>
   <string name="export_json">Экспорт</string>
+  <string name="export_saved">Экспорт копии</string>
+  <string name="repair_note">Заменить повреждённые данные карты? Изменения перейдут на подключённые устройства. На телефоне сохранится копия.</string>
+  <string name="repairing">Прогресс сохранён. Обновляю карту…</string>
+  <string name="repair_failed">Копия сохранена на телефоне. Обнови карту и проверь отметки.</string>
   <string name="import_json">Импорт</string>
   <string name="import_title">Импортировать отметки (%1$d)?</string>
   <string name="restore_title">Вернуть отметки (%1$d)?</string>

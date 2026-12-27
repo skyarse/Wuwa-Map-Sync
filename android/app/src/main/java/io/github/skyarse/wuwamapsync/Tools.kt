@@ -16,13 +16,13 @@ import java.text.DateFormat
 import java.util.Date
 
 @Composable
-fun ProgressTools(model: MapModel) {
+fun ProgressTools(model: MapModel, web: MapView) {
     val journal = model.journal ?: return
     val current = journal.progress.found
     val importFile = rememberLauncherForActivityResult(OpenDocument()) { it?.let(model::read) }
     val exportFile = rememberLauncherForActivityResult(CreateDocument("application/json"), model::write)
-    fun export(ids: Set<String>) {
-        model.export = ids
+    fun export(backup: Set<String>? = null) {
+        model.export = ExportRequest(backup)
         exportFile.launch("${model.profile.id}-progress.json")
     }
     val regions = remember(current) {
@@ -46,7 +46,12 @@ fun ProgressTools(model: MapModel) {
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         OutlinedButton(onClick = { importFile.launch(arrayOf("application/json", "text/*", "application/octet-stream")) },
             modifier = Modifier.weight(1f)) { Text(label(R.string.import_json)) }
-        Button(onClick = { export(current) }, modifier = Modifier.weight(1f)) { Text(label(R.string.export_json)) }
+        val cached = model.invalidPage || web.error != 0
+        Button(onClick = {
+            if (cached) export(current) else web.capture { export() }
+        }, modifier = Modifier.weight(1f)) {
+            Text(label(if (cached) R.string.export_saved else R.string.export_json))
+        }
     }
     Text(label(R.string.history), style = MaterialTheme.typography.titleMedium)
     if (journal.history.isEmpty()) Text(label(R.string.no_history))
@@ -67,9 +72,9 @@ fun ImportDialog(model: MapModel) {
     AlertDialog(
         onDismissRequest = { model.selection = null },
         title = { Text(label(if (selected.restore) R.string.restore_title else R.string.import_title, selected.found.size)) },
-        text = { Text(label(R.string.replace_note)) },
+        text = { Text(label(if (model.invalidPage) R.string.repair_note else R.string.replace_note)) },
         confirmButton = {
-            if (!selected.restore) TextButton(onClick = { model.applySelection(true) }) { Text(label(R.string.merge)) }
+            if (!selected.restore && !model.invalidPage) TextButton(onClick = { model.applySelection(true) }) { Text(label(R.string.merge)) }
             Button(onClick = { model.applySelection(false) }) { Text(label(R.string.replace)) }
         },
         dismissButton = { TextButton(onClick = { model.selection = null }) { Text(label(R.string.cancel)) } }
@@ -128,10 +133,21 @@ fun Settings(model: MapModel, options: Options) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = { if (unchanged) model.configure(config, true) else submit(true) },
             enabled = !model.busy, modifier = Modifier.weight(1f)) { Text(label(R.string.test)) }
-        Button(onClick = { if (unchanged) model.sync() else submit(false) },
+        Button(onClick = {
+            if (unchanged) {
+                model.connectionStatus = 0
+                model.sync()
+            } else submit(false)
+        },
             enabled = !model.busy, modifier = Modifier.weight(1f)) { Text(label(if (unchanged) R.string.sync else R.string.save)) }
     }
-    if (model.connectionStatus != 0) Text(label(model.connectionStatus))
+    val feedback = when {
+        model.connectionStatus != 0 -> model.connectionStatus
+        !unchanged -> 0
+        model.invalidPage -> R.string.broken
+        else -> model.status
+    }
+    if (feedback != 0) Text(label(feedback))
     if (config != null) TextButton(onClick = { model.configure(null, false) }, enabled = !model.busy) {
         Text(label(R.string.disconnect))
     }

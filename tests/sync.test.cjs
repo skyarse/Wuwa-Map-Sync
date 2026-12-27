@@ -83,7 +83,7 @@ function device(remote, initial = {}) {
       onMessage: listeners, onInstalled, onStartup: event() },
     alarms: { create: async () => {}, onAlarm: event() },
     tabs: {
-      query: async () => pages.map((p, id) => ({ id, url: p.url })),
+      query: async () => pages.map((p, id) => ({ id, url: p.url, cookieStoreId: p.cookieStoreId })),
       sendMessage: async (id, message) => {
         for (const fn of pages[id].listeners.listeners) {
           const result = fn(clone(message));
@@ -108,7 +108,8 @@ function device(remote, initial = {}) {
     const id = pages.length;
     const values = options.values || new Map();
     if (found !== null) values.set("wuwa-map-found", JSON.stringify(found));
-    const p = { url: "https://www.wuwabuild.com/map", listeners: event(), values, reloads: 0 };
+    const p = { url: options.url || "https://www.wuwabuild.com/map", cookieStoreId: options.cookieStoreId,
+      listeners: event(), values, reloads: 0 };
     pages.push(p);
     const localStorage = {
       getItem: (k) => values.get(k) ?? null,
@@ -119,7 +120,7 @@ function device(remote, initial = {}) {
       if (message.type === "page-sync" && p.beforeResponse) await p.beforeResponse(response);
       return response;
     } } };
-    const cctx = vm.createContext({ browser: cbrowser, localStorage,
+    const cctx = vm.createContext({ browser: cbrowser, localStorage, setTimeout,
       setInterval: (fn) => { p.tick = fn; }, window: { addEventListener() {} },
       location: { pathname: "/map", reload: () => { p.reloads++; } } });
     run(cctx, "lib.js");
@@ -849,6 +850,61 @@ test("container and default pages converge without rewriting unchanged storage",
   assert.equal(writes, 0);
 });
 
+test("replacement supersedes unobserved edits in each closed store, then accepts fresh taps", async () => {
+  for (const found of [["map::c"], []]) {
+    const d = device(cloud());
+    const container = { cookieStoreId: "firefox-container-1" };
+    const a = d.page(["map::a"]), b = d.page(["map::a"], container);
+    await a.capture(); await b.capture();
+    a.edit(["map::a", "map::b"]);
+    b.edit(["map::a", "map::other"]);
+    const closed = device(cloud(), d.data);
+    await closed.ok(replace(...found));
+    const restarted = device(cloud(), closed.data);
+    const q = restarted.page(null, { ...container, values: b.values });
+    await q.capture();
+    assert.deepEqual(q.found(), found);
+    q.edit([...found, "map::tap"]);
+    await q.capture();
+    const p = restarted.page(null, { values: a.values });
+    await p.capture();
+    assert.deepEqual(p.found(), [...found, "map::tap"]);
+    assert.deepEqual(restarted.data.backup.found, p.found());
+  }
+});
+
+test("opening the bare domain does not consume a pending replacement for www", async () => {
+  const d = device(cloud());
+  await d.ok(replace("map::new"));
+  const bare = d.page(null, { url: "https://wuwabuild.com/" });
+  await bare.capture();
+  const p = d.page(["map::old"]);
+  await p.capture();
+  assert.deepEqual(p.found(), ["map::new"]);
+  p.edit(["map::new", "map::tap"]);
+  await p.capture();
+  await bare.capture();
+  assert.deepEqual(bare.found(), ["map::new", "map::tap"]);
+});
+
+test("a failed page write reports partial import and retries the saved replacement", async () => {
+  const d = device(cloud()), p = d.page(["map::old"]);
+  const ui = await popup(d);
+  const set = p.values.set.bind(p.values);
+  p.values.set = (key, value) => {
+    if (key === "wuwa-map-found") throw new Error("QuotaExceededError");
+    return set(key, value);
+  };
+  await vm.runInContext('applyFound(["map::new"], "Заменено.")', ui.ctx);
+  assert.equal(ui.elements.get("#status").dataset.kind, "bad");
+  assert.match(ui.elements.get("#status").textContent, /сохранён.*карт/i);
+  assert.deepEqual(p.found(), ["map::old"]);
+  assert.deepEqual(d.data.backup.found, ["map::new"]);
+  p.values.set = set;
+  await p.capture();
+  assert.deepEqual(p.found(), ["map::new"]);
+});
+
 test("provider tabs are only views, credentials are cleared and ports stay in request URLs", async () => {
   const drive = cloud(), server = webhookServer(), d = device(hybrid(drive, server));
   await d.enable();
@@ -922,6 +978,79 @@ test("simultaneous initial manual and scheduled sync create one Drive file", asy
   d.data.driveAuth = { accessToken: "access", expiresAt: Date.now() + 3600000 };
   await Promise.all([autoSync(d), d.sync()]);
   assert.equal(remote.files.size, 1);
+});
+
+for (const provider of ["drive", "webhook"]) {
+  test(provider + " preserves the last tap across both download and upload", async () => {
+    const remote = provider === "drive" ? cloud() : webhookServer();
+    const payload = { app: core().APP, version: 2, device: "other", records: [["map::x", [false, 10, "other"]]] };
+    if (remote.rows) remote.rows.set("wuwa:other", { game: "wuwa", payload });
+    else remote.files.set("other", { appProperties: { device: "other" }, payload });
+    const connect = (d) => remote.rows ? d.ok(connectServer) : d.enable();
+    const d = device(remote), p = d.page([]);
+    await p.capture();
+    const fetch = d.ctx.fetch;
+    let tapped = false, removed = false;
+    d.ctx.fetch = async (url, opts = {}) => {
+      if (!tapped) {
+        tapped = true;
+        p.edit(["map::x"]);
+        await p.capture();
+      } else if (!removed && opts.method === "POST") {
+        removed = true;
+        p.edit([]);
+        await p.capture();
+      }
+      return fetch(url, opts);
+    };
+    await connect(d);
+    assert.ok(removed);
+    await vm.runInContext("cloudQueue", d.ctx);
+    await p.capture();
+    assert.deepEqual(p.found(), []);
+    assert.ok(d.data.syncState.records["map::x"][1] > 11);
+    const second = device(remote), q = second.page([]);
+    await q.capture();
+    await connect(second);
+    await q.capture();
+    assert.deepEqual(q.found(), []);
+  });
+}
+
+test("a stale page first seen during download cannot overrule an older deletion", async () => {
+  const server = webhookServer(), d = device(server);
+  const S = core(), other = S.create("other", ["map::stale"]);
+  S.replace(other, []);
+  server.rows.set("wuwa:other", { game: "wuwa", payload: S.payload(other) });
+  let page;
+  const fetch = d.ctx.fetch;
+  d.ctx.fetch = async (url, opts) => {
+    if (!page) {
+      page = d.page(["map::stale", "map::unrelated"]);
+      await page.capture();
+    }
+    return fetch(url, opts);
+  };
+  await d.ok(connectServer);
+  assert.deepEqual(page.found(), ["map::unrelated"]);
+});
+
+test("a scheduler failure keeps a successful connection visible and retries scheduling", async () => {
+  const d = device(webhookServer());
+  let retry, calls = 0;
+  d.ctx.setTimeout = (fn) => { retry = fn; return 1; };
+  d.ctx.clearTimeout = () => {};
+  d.ctx.browser.alarms.create = async () => { if (!calls++) throw new Error("alarm failure"); };
+  const result = await d.ok(connectServer);
+  assert.match(result.warning, /расписани/i);
+  assert.equal(d.data.syncProvider, "webhook");
+  assert.equal(d.data.webhookStatus.error, "");
+  const ui = await popup(d);
+  assert.match(ui.elements.get("#active-provider").textContent, /расписани/i);
+  await retry();
+  assert.equal(calls, 2);
+  await vm.runInContext("renderDrive()", ui.ctx);
+  assert.doesNotMatch(ui.elements.get("#active-provider").textContent, /расписани/i);
 });
 
 test("edits during upload and another provider's manual request each get a real pass", async () => {

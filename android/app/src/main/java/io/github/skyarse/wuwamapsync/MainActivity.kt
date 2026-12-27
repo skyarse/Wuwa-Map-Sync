@@ -118,6 +118,9 @@ private fun MapContent(model: MapModel, web: MapView, options: Options, active: 
     var collapsed by rememberSaveable { mutableStateOf(false) }
     val progress = model.journal?.progress
     val pending = model.observed && progress != null && progress.page.orEmpty() != progress.found
+    LaunchedEffect(model.repairRaw, active) {
+        if (active && model.repairRaw != null) web.applyProgress(true)
+    }
     LaunchedEffect(pending, active, sheet, model.raw, progress) {
         if (pending && active && sheet == 0) {
             while (true) {
@@ -204,7 +207,7 @@ private fun MapContent(model: MapModel, web: MapView, options: Options, active: 
                     TextButton(onClick = { sheet = 0 }) { Text(label(R.string.close)) }
                 }
                 if (notice.isNotEmpty()) Text(notice, color = MaterialTheme.colorScheme.primary)
-                if (sheet == 1) ProgressTools(model) else Settings(model, options)
+                if (sheet == 1) ProgressTools(model, web) else Settings(model, options)
             }
         }
     }

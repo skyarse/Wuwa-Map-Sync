@@ -42,8 +42,34 @@ class ProgressTest {
         assertEquals(0L, initial.clock)
         val cloud = initial.merge(listOf(removed))
         assertTrue(cloud.observe(x + y).found == y)
-        assertTrue(cloud.observe(null).observe(x).found.isEmpty())
+        assertEquals(x, cloud.observe(null).observe(x).found)
+        assertTrue(a.merge(listOf(removed)).observe(x).found.isEmpty())
         assertEquals(x, cloud.observe(emptySet()).observe(x).found)
+    }
+
+    @Test fun tapsSurviveBothNetworkWaits() {
+        val start = a.observe(emptySet())
+        val duringRead = start.observe(x)
+        val cloud = Snapshot("b", mapOf(x.first() to Mark(false, 10, "b")))
+        val sent = duringRead.merge(listOf(cloud), since = start)
+        assertEquals(x, sent.found)
+        assertEquals(11L, sent.clock)
+        val duringWrite = duringRead.observe(emptySet())
+        val latest = duringWrite.merge(listOf(sent.snapshot), since = duringRead)
+        assertEquals(12L, latest.clock)
+        assertTrue(latest.merge(listOf(sent.snapshot, cloud)).found.isEmpty())
+        assertTrue(sent.merge(listOf(latest.snapshot)).found.isEmpty())
+    }
+
+    @Test fun missingKeyRetainsProgressAndFirstTapAfterRestart() {
+        val file = Files.createTempFile("progress", ".json").toFile()
+        try {
+            val previous = a.replace(x + y).replace(y).observe(null)
+            Journal(previous).save(file)
+            val loaded = Journal.load(file).progress
+            assertEquals(y, loaded.found)
+            assertEquals(x + y, loaded.observe(x).found)
+        } finally { file.delete() }
     }
 
     @Test fun importsAndWireValidation() {

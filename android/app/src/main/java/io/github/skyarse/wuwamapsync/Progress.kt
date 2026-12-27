@@ -100,8 +100,9 @@ data class Progress(
 
     // Only the delta on the page represents taps. Other markers may have changed remotely.
     fun observe(ids: Set<String>?): Progress {
+        // null in the journal means never read. A missing key is a known empty baseline.
+        if (ids == null) return copy(page = emptySet())
         if (ids == page) return this
-        if (ids == null) return copy(page = null)
         if (page == null) {
             val seed = (ids - snapshot.records.keys).associateWith { Mark(true, 0, snapshot.device) }
             return copy(snapshot = snapshot.copy(records = snapshot.records + seed), page = ids)
@@ -116,7 +117,7 @@ data class Progress(
         return copy(snapshot = snapshot.copy(records = next), clock = clock + 1)
     }
 
-    fun merge(others: List<Snapshot>): Progress {
+    fun merge(others: Iterable<Snapshot>, since: Progress = this): Progress {
         val next = snapshot.records.toMutableMap()
         var counter = clock
         for (other in others) for ((id, mark) in other.records) {
@@ -124,6 +125,13 @@ data class Progress(
             if (mark.wins(next[id])) next[id] = mark
             require(next.size <= MAX)
         }
-        return copy(snapshot = snapshot.copy(records = next), clock = counter)
+        val merged = copy(snapshot = snapshot.copy(records = next), clock = counter)
+        if (clock == since.clock) return merged
+        // Reapply taps made while waiting for this request, above the incoming clock.
+        val desired = merged.found.toMutableSet()
+        for ((id, mark) in snapshot.records) if (mark.clock > since.clock) {
+            if (mark.present) desired.add(id) else desired.remove(id)
+        }
+        return merged.replace(desired)
     }
 }

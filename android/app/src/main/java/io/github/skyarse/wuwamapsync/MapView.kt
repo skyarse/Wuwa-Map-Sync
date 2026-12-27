@@ -111,16 +111,33 @@ class MapView(context: Context, private val model: MapModel) : WebView(context) 
         return super.dispatchTouchEvent(event)
     }
 
+    fun capture(onCaptured: () -> Unit) {
+        if (!onMap(url) || applying || touching) {
+            model.notice = R.string.page_error
+            return
+        }
+        evaluateJavascript("window.companionRead ? window.companionRead() : false") { value ->
+            if (value == null || value == "false" || !onMap(url)) model.notice = R.string.page_error
+            else model.observe(value, onCaptured)
+        }
+    }
+
     fun applyProgress(force: Boolean) {
-        if (!model.observed || applying || !onMap(url) || touching) return
+        val repair = model.repairRaw
+        if (repair == null && !model.observed) return
+        if (applying || !onMap(url) || touching) {
+            if (repair != null) model.repairFailed()
+            return
+        }
         if (!force && !idle(SystemClock.elapsedRealtime(), lastTouch, touching)) return
         val ids = model.journal?.progress?.found ?: return
-        val expected = JsonPrimitive(model.raw)
+        val expected = JsonPrimitive(repair ?: model.raw)
         val next = JsonPrimitive(ids.json().toString())
         applying = true
         evaluateJavascript("window.companionApply && window.companionApply($expected,$next)") { result ->
             applying = false
             if (result == "true" && onMap(url)) reload()
+            else if (repair != null) model.repairFailed()
             else if (result != "false") error = R.string.page_error
         }
     }

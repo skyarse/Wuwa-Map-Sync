@@ -27,6 +27,39 @@ test("bridge checks origin and never overwrites a tap between read and reload", 
   assert.deepEqual(events, [null, '["map::tap"]', markers]);
 });
 
+test("Android reads before export and repairs only unchanged damaged map data", () => {
+  const origin = "https://www.wuwabuild.com";
+  const events = [];
+  let markers = "[]", poll;
+  const page = {
+    location: { origin }, addEventListener() {}, document: { addEventListener() {} },
+    setInterval(fn) { poll = fn; },
+    MapChannel: { postMessage: value => events.push(JSON.parse(value)) },
+    localStorage: { getItem: () => markers, setItem: (_, value) => markers = value },
+  };
+  page.window = page.top = page;
+  vm.runInNewContext(bridge, page)("wuwa-map-found", origin);
+  markers = '["map::tap"]';
+  assert.equal(page.companionRead(), markers);
+  markers = "[]";
+  poll();
+  assert.deepEqual(events, ["[]", "[]"]);
+  markers = "broken";
+  poll();
+  markers = '["map::fresh"]';
+  assert.equal(page.companionApply("broken", "[]"), false);
+  assert.equal(events.at(-1), markers);
+  markers = "broken";
+  poll();
+  assert.equal(page.companionApply("broken", '["map::backup"]'), true);
+  assert.equal(events.at(-1), '["map::backup"]');
+  page.localStorage.getItem = () => { throw new Error("storage unavailable"); };
+  assert.equal(page.companionRead(), false);
+  page.localStorage.getItem = () => markers;
+  page.location.origin = "https://other.invalid";
+  assert.equal(page.companionRead(), false);
+});
+
 test("the Android contract fixture is the payload produced by Firefox", () => {
   const page = vm.createContext({});
   for (const file of ["lib.js", "sync.js"]) {

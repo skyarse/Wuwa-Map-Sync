@@ -11,6 +11,7 @@
   <string name="bad_key">Check access token</string>
   <string name="not_found">Webhook not found</string>
   <string name="server">Server error</string>
+  <string name="unconfirmed">Server did not confirm the save. Progress kept on this device.</string>
   <string name="storage_error">Could not save. Check free space</string>
   <string name="page_error">Map unavailable</string>
   <string name="webview_error">Update Android System WebView</string>
@@ -28,6 +29,10 @@
   <string name="no_history">A copy is saved before importing or applying changes from another device.</string>
   <string name="restore">Restore</string>
   <string name="export_json">Export</string>
+  <string name="export_saved">Export saved copy</string>
+  <string name="repair_note">Replace the damaged map data? Connected devices will also receive the changes. A copy will be saved here.</string>
+  <string name="repairing">Progress saved. Updating the map…</string>
+  <string name="repair_failed">A copy was saved on this device. Reload the map and check your marks.</string>
   <string name="import_json">Import</string>
   <string name="import_title">Import marks (%1$d)?</string>
   <string name="restore_title">Restore marks (%1$d)?</string>

@@ -19,11 +19,15 @@ function readRaw() {
   }
 }
 
-function writePage({ found, token, device }) {
+async function writePage({ found, token, device }) {
   localStorage.setItem(KEY, JSON.stringify(found));
   localStorage.setItem(APPLIED_KEY, JSON.stringify({ token, device, found }));
-  browser.runtime.sendMessage({ type: "page-sync", found, applied: applied() }).catch(() => {});
-  if (location.pathname === "/map" || location.pathname.startsWith("/map/")) location.reload();
+  const ack = await browser.runtime.sendMessage({ type: "page-sync", found, applied: applied() });
+  if (ack?.error) throw new Error(ack.error);
+  if (!Array.isArray(ack?.found)) throw new Error("Расширение не подтвердило запись");
+  if (location.pathname === "/map" || location.pathname.startsWith("/map/")) {
+    setTimeout(() => location.reload(), 0);
+  }
 }
 
 async function syncFromPage() {
@@ -34,13 +38,13 @@ async function syncFromPage() {
       const before = readRaw();
       const response = await browser.runtime.sendMessage({ type: "page-sync", found: before, applied: applied() });
       if (response?.error) throw new Error(response.error);
-      if (!Array.isArray(response?.found)) return;
+      if (!Array.isArray(response?.found)) throw new Error("Расширение не вернуло список отметок");
       const current = readRaw();
       if (before === null ? current !== null : current === null || !sameFound(before, current)) {
         rerun = true;
         continue;
       }
-      if (!sameFound(current || [], response.found)) writePage(response);
+      if (!sameFound(current || [], response.found)) await writePage(response);
     } while (rerun);
   })().finally(() => { running = null; });
   return running;
@@ -57,16 +61,11 @@ browser.runtime.onMessage.addListener((msg) => {
     try { readRaw(); }
     catch (error) {
       if (!error.invalid) return Promise.resolve({ error: error.message });
-      writePage(msg);
-      return Promise.resolve({ ok: true });
+      return writePage(msg).then(() => ({ ok: true })).catch((error) => ({ error: error.message }));
     }
   }
-  if (msg?.type === "capture") {
+  if (msg?.type === "capture" || msg?.type === "reconcile" || msg?.type === "repair") {
     return syncFromPage().then(() => ({ ok: true })).catch((error) => ({ error: error.message, invalid: !!error.invalid }));
-  }
-  if (msg?.type === "reconcile") {
-    syncFromPage().catch(() => {});
-    return Promise.resolve({ ok: true });
   }
 });
 

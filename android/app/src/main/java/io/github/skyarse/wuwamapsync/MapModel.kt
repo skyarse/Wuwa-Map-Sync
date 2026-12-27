@@ -11,7 +11,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import java.io.IOException
 
+private class StorageFailure : Exception()
+
 private fun failure(e: Exception) = when (e) {
+    is StorageFailure -> R.string.storage_error
+    is UnconfirmedWrite -> R.string.unconfirmed
     is HttpFailure -> when (e.status) {
         401, 403 -> R.string.bad_key
         404 -> R.string.not_found
@@ -22,11 +26,20 @@ private fun failure(e: Exception) = when (e) {
 }
 
 data class Selection(val found: Set<String>, val restore: Boolean)
+data class ExportRequest(val backup: Set<String>? = null)
 
-class MapModel(private val app: Application) : AndroidViewModel(app) {
+class MapModel internal constructor(
+    private val app: Application,
+    private val loadConnection: () -> ConnectionSettings?,
+    private val saveConnection: (ConnectionSettings?) -> Unit,
+    private val webhook: (ConnectionSettings) -> Webhook
+) : AndroidViewModel(app) {
+    constructor(app: Application) : this(app, Credentials(app.noBackupFilesDir.resolve("connection.bin")))
+    private constructor(app: Application, credentials: Credentials) :
+        this(app, credentials::load, credentials::save, { Webhook(it) })
+
     val profile = wuwa
     private val file = app.noBackupFilesDir.resolve(profile.id + ".json")
-    private val credentials = Credentials(app.noBackupFilesDir.resolve("connection.bin"))
     private val lock = Mutex()
     var journal by mutableStateOf<Journal?>(null)
         private set
@@ -37,14 +50,16 @@ class MapModel(private val app: Application) : AndroidViewModel(app) {
     var connectionStatus by mutableIntStateOf(0)
     var notice by mutableIntStateOf(0)
     var selection by mutableStateOf<Selection?>(null)
-    var export: Set<String>? = null
-    var busy by mutableStateOf(false)
+    var export: ExportRequest? = null
+    var busy by mutableStateOf(true)
         private set
     var observed by mutableStateOf(false)
         private set
     var raw by mutableStateOf<String?>(null)
         private set
     var invalidPage by mutableStateOf(false)
+        private set
+    var repairRaw by mutableStateOf<String?>(null)
         private set
     private var generation = 0
     private var debounce: Job? = null
@@ -56,28 +71,48 @@ class MapModel(private val app: Application) : AndroidViewModel(app) {
                 journal = withContext(Dispatchers.IO) { Journal.load(file) }
             } catch (_: Exception) {
                 status = R.string.locked
+                busy = false
                 return@launch
             }
             status = R.string.local
             try {
-                config = withContext(Dispatchers.IO) { credentials.load() }
-                sync()
+                config = withContext(Dispatchers.IO) { loadConnection() }
             } catch (_: Exception) { connectionStatus = R.string.invalid }
+            busy = false
+            sync()
         }
     }
 
     // Only the serialized write commits an edit. Network waits never hold this lock.
-    private suspend fun change(backup: Boolean, transform: (Progress) -> Progress): Progress =
-        lock.withLock {
-            val current = checkNotNull(journal)
-            val updated = withContext(Dispatchers.IO) {
-                val next = transform(current.progress)
-                val wipe = next.found.isEmpty() && current.progress.found.isNotEmpty()
-                current.update(next, backup || wipe).also { if (it !== current) it.save(file) }
+    private suspend fun change(
+        backup: Boolean,
+        connect: ConnectionSettings? = null,
+        transform: (Progress) -> Progress
+    ): Progress = lock.withLock {
+        val current = checkNotNull(journal)
+        val previous = config
+        val updated = withContext(Dispatchers.IO) {
+            val next = transform(current.progress)
+            val wipe = next.found.isEmpty() && current.progress.found.isNotEmpty()
+            val result = current.update(next, backup || wipe)
+            if (connect != null) storeConnection(connect)
+            try {
+                if (result !== current) result.save(file)
+            } catch (e: IOException) {
+                if (connect != null) storeConnection(previous)
+                throw e
             }
-            journal = updated
-            updated.progress
+            result
         }
+        if (connect != null) config = connect
+        journal = updated
+        updated.progress
+    }
+
+    private fun storeConnection(next: ConnectionSettings?) {
+        try { saveConnection(next) }
+        catch (_: Exception) { throw StorageFailure() }
+    }
 
     private fun queue() {
         if (config == null) return
@@ -89,86 +124,112 @@ class MapModel(private val app: Application) : AndroidViewModel(app) {
     fun resetPage() {
         generation++
         observed = false
-        invalidPage = false
+        raw = null
     }
 
-    fun observe(message: String) {
+    fun observe(message: String, onCaptured: (() -> Unit)? = null) {
         val request = ++generation
         observed = false
         viewModelScope.launch {
+            var damaged: String? = null
             try {
                 val value = Json.parseToJsonElement(message).takeUnless { it is JsonNull }?.string()
                 var edited = false
                 change(false) { old ->
+                    // A storage error or a full journal does not mean the page is damaged.
+                    damaged = value
                     val ids = value?.let { Json.parseToJsonElement(it).markers() }
+                    damaged = null
                     old.observe(ids).also { edited = old.snapshot != it.snapshot }
                 }
                 if (request == generation) {
                     raw = value
                     invalidPage = false
                     observed = true
+                    if (repairRaw != null) {
+                        repairRaw = null
+                        notice = R.string.import_ok
+                        edited = true
+                    }
                 }
                 if (edited) queue()
             } catch (e: Exception) {
-                if (request == generation) invalidPage = true
+                if (request == generation) {
+                    raw = damaged
+                    invalidPage = true
+                    repairRaw = null
+                }
                 notice = if (e is IOException) R.string.storage_error else R.string.broken
+                return@launch
             }
+            onCaptured?.invoke()
         }
+    }
+
+    fun repairFailed() {
+        repairRaw = null
+        notice = R.string.repair_failed
+    }
+
+    private suspend fun exchange(active: ConnectionSettings, connecting: Boolean) {
+        check(!invalidPage)
+        val before = lock.withLock { checkNotNull(journal).progress }
+        val hook = webhook(active)
+        var own: Snapshot? = null
+        val combined = withContext(Dispatchers.IO) {
+            val pages = hook.pull().onEach { if (it.device == before.snapshot.device) own = it }
+            before.merge(pages.asIterable()).snapshot
+        }
+
+        val atUpload = lock.withLock { checkNotNull(journal).progress }
+        check(!invalidPage)
+        val sent = withContext(Dispatchers.IO) {
+            val draft = if (atUpload === before) combined else atUpload.merge(listOf(combined), before).snapshot
+            if (draft.records.isNotEmpty() && draft != own) hook.push(draft)
+            draft
+        }
+
+        // Do not activate a new server or import its deletions until it confirms the upload.
+        check(!invalidPage)
+        val saved = try {
+            change(true, if (connecting) active else null) { it.merge(listOf(sent), atUpload) }
+        } catch (_: IOException) {
+            throw StorageFailure()
+        }
+        if (connecting) debounce?.cancel()
+        if (saved.snapshot != sent) repeatSync = true
+        status = if (repeatSync) R.string.pending else R.string.ready
     }
 
     fun sync() {
         val active = config ?: return
         if (journal == null || invalidPage) return
         if (busy) { repeatSync = true; return }
-        busy = true
-        status = R.string.syncing
-        viewModelScope.launch {
-            try {
-                val hook = Webhook(active, profile)
-                val remote = withContext(Dispatchers.IO) { hook.pull() }
-                if (active !== config || invalidPage) return@launch
-                val merged = try {
-                    change(true) { it.merge(remote) }
-                } catch (_: IOException) {
-                    status = R.string.storage_error
-                    return@launch
-                }
-                val snap = merged.snapshot
-                if (snap.records.isNotEmpty() && snap !in remote) {
-                    withContext(Dispatchers.IO) { hook.push(snap) }
-                }
-                status = if (snap == journal?.progress?.snapshot) R.string.ready else R.string.pending
-            } catch (e: Exception) {
-                status = failure(e)
-            } finally {
-                busy = false
-                if (repeatSync) { repeatSync = false; sync() }
-            }
-        }
+        runSync(active, configuring = false, test = false)
     }
 
     fun configure(next: ConnectionSettings?, test: Boolean) {
-        if (busy) return
+        if (!busy) runSync(next, configuring = true, test = test)
+    }
+
+    private fun runSync(next: ConnectionSettings?, configuring: Boolean, test: Boolean) {
         busy = true
-        connectionStatus = R.string.syncing
+        if (configuring) connectionStatus = R.string.syncing else status = R.string.syncing
         viewModelScope.launch {
             try {
-                if (next != null) withContext(Dispatchers.IO) { Webhook(next, profile).pull() }
-                if (!test) {
-                    try {
-                        withContext(Dispatchers.IO) { credentials.save(next) }
-                    } catch (_: Exception) {
-                        connectionStatus = R.string.storage_error
-                        return@launch
+                when {
+                    test -> withContext(Dispatchers.IO) { webhook(checkNotNull(next)).pull().forEach { } }
+                    next == null -> {
+                        withContext(Dispatchers.IO) { storeConnection(null) }
+                        debounce?.cancel()
+                        config = null
+                        status = R.string.local
                     }
-                    debounce?.cancel()
-                    config = next
-                    status = if (next == null) R.string.local else R.string.pending
-                    repeatSync = next != null
+                    else -> exchange(next, configuring)
                 }
-                connectionStatus = if (next == null) R.string.local else R.string.valid
+                if (configuring) connectionStatus = if (next == null) R.string.local else R.string.valid
             } catch (e: Exception) {
-                connectionStatus = failure(e)
+                if (configuring) connectionStatus = failure(e) else status = failure(e)
             } finally {
                 busy = false
                 if (repeatSync) { repeatSync = false; sync() }
@@ -193,11 +254,20 @@ class MapModel(private val app: Application) : AndroidViewModel(app) {
     fun applySelection(merge: Boolean) {
         val ids = selection?.found ?: return
         selection = null
+        val damaged = raw.takeIf { invalidPage && !merge }
+        val request = generation
         viewModelScope.launch {
             try {
                 change(true) { it.replace(if (merge) it.found + ids else ids) }
-                notice = R.string.import_ok
-                queue()
+                if (damaged != null && generation == request) {
+                    notice = R.string.repairing
+                    repairRaw = damaged
+                } else if (invalidPage) {
+                    repairFailed()
+                } else {
+                    notice = R.string.import_ok
+                    queue()
+                }
             } catch (e: Exception) {
                 notice = if (e is IOException) R.string.storage_error else R.string.broken
             }
@@ -205,11 +275,13 @@ class MapModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun write(uri: Uri?) {
-        val ids = export ?: return
+        val request = export ?: return
         export = null
         if (uri == null) return
         viewModelScope.launch {
             notice = try {
+                // The live journal can advance while the system file picker is open.
+                val ids = request.backup ?: lock.withLock { checkNotNull(journal).progress.found }
                 withContext(Dispatchers.IO) {
                     val bytes = exportProgress(ids, profile).toByteArray()
                     check(bytes.size <= MAX_BYTES)

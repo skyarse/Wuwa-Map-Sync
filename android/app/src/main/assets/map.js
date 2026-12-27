@@ -8,6 +8,13 @@
       previous = raw;
     }
   };
+  window.companionRead = () => {
+    if (location.origin !== origin) return false;
+    try {
+      previous = localStorage.getItem(key);
+      return previous;
+    } catch { return false; }
+  };
   window.companionApply = (expected, next) => {
     if (location.origin !== origin || localStorage.getItem(key) !== expected) {
       read();

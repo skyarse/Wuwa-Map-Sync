@@ -36,6 +36,7 @@ class ConnectionSettings(val url: String, val token: String, val header: String 
 }
 
 class HttpFailure(val status: Int) : Exception()
+class UnconfirmedWrite : Exception()
 
 class Webhook(
     private val config: ConnectionSettings,
@@ -57,12 +58,28 @@ class Webhook(
         }
     }
 
-    fun pull(): List<Snapshot> {
-        val url = config.endpoint.newBuilder().setQueryParameter("game", profile.id).build()
-        val response = Json.parseToJsonElement(execute(Request.Builder().url(url)))
-        val list = if (response is JsonArray) response else response.jsonObject.getValue("snapshots").jsonArray
-        require(list.size <= 1000)
-        return list.map(Snapshot::read)
+    fun pull(): Sequence<Snapshot> = sequence {
+        var after = ""
+        var count = 0
+        while (true) {
+            val url = config.endpoint.newBuilder().setQueryParameter("game", profile.id)
+                .setQueryParameter("after", after).build()
+            val response = Json.parseToJsonElement(execute(Request.Builder().url(url)))
+            val list = if (response is JsonArray) response else requireNotNull(response.jsonObject["snapshots"]).jsonArray
+            require(list.size <= 1000 - count)
+            count += list.size
+            var last: String? = null
+            for (row in list) {
+                val snapshot = Snapshot.read(row)
+                last = snapshot.device
+                yield(snapshot)
+            }
+            val cursor = (response as? JsonObject)?.get("next") ?: break
+            if (cursor is JsonNull) break
+            val next = cursor.string()
+            require(next > after && next == last && count < 1000)
+            after = next
+        }
     }
 
     fun push(snapshot: Snapshot) {
@@ -72,6 +89,9 @@ class Webhook(
             put("payload", snapshot.payload())
         }.toString().toByteArray()
         require(body.size <= MAX_BYTES)
-        execute(Request.Builder().url(config.endpoint).post(body.toRequestBody("application/json".toMediaType())))
+        val reply = execute(Request.Builder().url(config.endpoint).post(body.toRequestBody("application/json".toMediaType())))
+        val confirmation = try { Json.parseToJsonElement(reply) as? JsonObject }
+            catch (_: IllegalArgumentException) { null }
+        if (confirmation?.get("ok") != JsonPrimitive(true)) throw UnconfirmedWrite()
     }
 }
