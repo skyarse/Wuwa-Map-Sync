@@ -7,3 +7,12 @@ client_secret*.json
 *.xpi
 dist/
 node_modules/
+android/.gradle/
+android/.kotlin/
+android/**/build/
+android/local.properties
+*.jks
+*.p12
+*.keystore
+*.apk
+.idea/
