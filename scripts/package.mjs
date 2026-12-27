@@ -117,8 +117,10 @@ const stageDir = keepStage
 
 try {
   if (keepStage) {
-    fs.rmSync(stageDir, { recursive: true, force: true });
     fs.mkdirSync(stageDir, { recursive: true });
+    if (fs.readdirSync(stageDir).length) {
+      throw new Error("Choose an empty --stage-dir. Existing files will not be overwritten.");
+    }
   }
 
   for (const rel of RUNTIME_FILES) {

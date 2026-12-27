@@ -1,0 +1,90 @@
+name: Android
+
+on:
+  push:
+    branches: [main, dev]
+    paths: ['android/**', '.github/workflows/android.yml', 'manifest.json']
+  pull_request:
+    branches: [main, dev]
+    paths: ['android/**', '.github/workflows/android.yml', 'manifest.json']
+  workflow_dispatch:
+  workflow_call:
+    outputs:
+      signed:
+        value: ${{ jobs.android.outputs.signed }}
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
+      ANDROID_KEY_ALIAS:
+        required: false
+      ANDROID_KEY_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      signed: ${{ steps.apk.outputs.signed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+      - name: Prepare SDK and version
+        run: |
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdk" --licenses >/dev/null || true
+          "$sdk" "platforms;android-37.1" "build-tools;37.0.0" "build-tools;36.0.0"
+          version=$(node -p "require('./manifest.json').version")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "MAP_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Test, lint and build
+        working-directory: android
+        run: ./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease
+      - name: Verify APK and sign tagged builds when configured
+        id: apk
+        env:
+          SIGNING_STORE: ${{ github.ref_type == 'tag' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ github.ref_type == 'tag' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          ANDROID_KEY_ALIAS: ${{ github.ref_type == 'tag' && secrets.ANDROID_KEY_ALIAS || '' }}
+          ANDROID_KEY_PASSWORD: ${{ github.ref_type == 'tag' && secrets.ANDROID_KEY_PASSWORD || '' }}
+        run: |
+          set -euo pipefail
+          mkdir out
+          if [[ -n "$SIGNING_STORE" ]]; then
+            [[ "$GITHUB_REF_NAME" == "v$MAP_VERSION" ]]
+            export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/map.p12"
+            trap 'rm -f "$ANDROID_KEYSTORE_PATH"' EXIT
+            umask 077
+            printf '%s' "$SIGNING_STORE" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+            unset SIGNING_STORE
+            (cd android && ./gradlew --no-daemon assembleRelease)
+            cp android/app/build/outputs/apk/release/app-release.apk "out/WuWa-Map-Sync-$MAP_VERSION-android.apk"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            cp android/app/build/outputs/apk/debug/app-debug.apk out/Map-Companion-debug.apk
+          fi
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs out/*.apk
+          if [[ -n "${ANDROID_KEYSTORE_PATH:-}" ]]; then
+            signer=$("$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs out/*.apk |
+              awk '/certificate SHA-256 digest:/ {print $NF}')
+            [[ "$signer" =~ ^[0-9a-f]{64}$ ]]
+            jq --arg hash "$signer" '.["io.github.skyarse.wuwamapsync"].signer_sha256 = $hash' \
+              android/fdroid-entry.json > out/fdroid-entry.json
+          fi
+          (cd out && sha256sum -- *.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: map-companion-android
+          path: out/
+          if-no-files-found: error

@@ -4,10 +4,11 @@ const G = globalThis.WuwaDrive;
 const W = globalThis.WuwaWebhook;
 const SITE = ["https://www.wuwabuild.com/*", "https://wuwabuild.com/*"];
 let queue = Promise.resolve();
-let running = null;
-let connecting = false;
+let cloudQueue = Promise.resolve();
+let busyProvider = null;
 let epoch = 0;
 let pushTimer = null;
+let alarmRetry = null;
 
 function serial(work) {
   const result = queue.then(work);
@@ -16,14 +17,15 @@ function serial(work) {
 }
 
 async function load() {
-  const stored = await browser.storage.local.get(["syncState", "backup", "pending"]);
-  if (stored.syncState) {
-    S.validate(S.payload(stored.syncState));
-    return stored.syncState;
+  const { syncState } = await browser.storage.local.get("syncState");
+  if (syncState) {
+    S.validate(S.payload(syncState));
+    return syncState;
   }
+  const stored = await browser.storage.local.get(["backup", "pending"]);
   const initial = stored.pending?.found || stored.backup?.found || [];
   const state = S.create(crypto.randomUUID(), initial);
-  state.pendingLegacy = Boolean(stored.pending);
+  state.pendingReplace = Boolean(stored.pending);
   await save(state);
   await browser.storage.local.remove("pending");
   return state;
@@ -38,11 +40,11 @@ function shouldSaveHistory(oldBackup, nextFound, preserve) {
   return prevCount > 0 && (nextFound.length === 0 || (prevCount >= 5 && nextFound.length <= Math.floor(prevCount / 2)));
 }
 
-async function save(state, preserve = false) {
+async function save(state, preserve = false, extra = {}, check = () => {}) {
   const found = S.found(state);
   const old = await browser.storage.local.get(["backup", "beforeSync", "backupHistory"]);
   const changed = !old.backup || !P.sameFound(old.backup.found, found);
-  const update = { syncState: state };
+  const update = { syncState: state, ...extra };
   if (changed) {
     update.backup = { version: 1, found, savedAt: new Date().toISOString() };
     if (shouldSaveHistory(old.backup, found, preserve)) {
@@ -54,6 +56,7 @@ async function save(state, preserve = false) {
       update.backupHistory = history;
     }
   }
+  check();
   await browser.storage.local.set(update);
 }
 
@@ -65,70 +68,153 @@ function siteOrigin(url) {
   return null;
 }
 
-async function pageSync(msg, sender) {
-  const origin = siteOrigin(sender.url);
-  if (!origin || !sender.tab) throw new Error("Недопустимый источник отметок");
-  const state = await load();
-  const incoming = msg.found === null ? null : P.normalizeFound(msg.found);
-  if (state.pendingLegacy) {
-    state.pages[origin] = incoming;
-    state.pendingLegacy = false;
-  }
-  state.pageTokens ||= {};
-  const applied = msg.applied;
-  if (applied && applied.device === state.device && typeof applied.token === "string" && applied.token.length <= 80 &&
-      Array.isArray(applied.found) && state.pageTokens[origin] !== applied.token) {
-    state.pages[origin] = P.normalizeFound(applied.found);
-    state.pageTokens[origin] = applied.token;
-  }
-  const changed = S.observe(state, origin, incoming);
-  await save(state);
-  if (changed) scheduleWebhookPush();
-  return { found: S.found(state), token: crypto.randomUUID(), device: state.device };
+function pageKey(url, tab) {
+  const origin = siteOrigin(url);
+  if (!origin || !tab) throw new Error("Недопустимый источник отметок");
+  const store = tab.cookieStoreId || (tab.incognito ? "firefox-private" : "firefox-default");
+  // Keep the original key for existing profiles in the default container.
+  return store === "firefox-default" ? origin : store + "|" + origin;
 }
 
-async function captureTabs() {
+function replacementPages(keys, captured = new Set()) {
+  const pending = {};
+  // Both hostnames have separate site storage in the same Firefox container.
+  for (const key of keys) {
+    const other = key.includes("https://www.")
+      ? key.replace("https://www.", "https://")
+      : key.replace("https://", "https://www.");
+    for (const page of [key, other]) if (!captured.has(page)) pending[page] = true;
+  }
+  return pending;
+}
+
+async function pageSync(msg, sender) {
+  const key = pageKey(sender.url, sender.tab);
+  const state = await load();
+  const incoming = msg.found === null ? null : P.normalizeFound(msg.found);
+  state.pageTokens ||= {};
+  const applied = msg.applied;
+  let dirty = false;
+  if (applied && applied.device === state.device && typeof applied.token === "string" && applied.token.length <= 80 &&
+      Array.isArray(applied.found) && state.pageTokens[key] !== applied.token) {
+    state.pages[key] = P.normalizeFound(applied.found);
+    state.pageTokens[key] = applied.token;
+    dirty = true;
+  }
+  if (state.pendingLegacy || state.pendingReplace) {
+    state.pendingPages = replacementPages([key]);
+    delete state.pendingLegacy;
+    delete state.pendingReplace;
+  }
+  if (state.pendingPages?.[key] === true) {
+    // Ignore the old contents once. Later taps during a failed write are real edits.
+    state.pages[key] = incoming;
+    state.pendingPages[key] = crypto.randomUUID();
+    dirty = true;
+  }
+  const previous = state.pages[key];
+  const observed = incoming === null ? previous === null : P.sameFound(previous, incoming);
+  const changed = !observed && S.observe(state, key, incoming);
+  const found = S.found(state);
+  if (state.pendingPages?.[key] && (state.pageTokens[key] === state.pendingPages[key] ||
+      P.sameFound(incoming || [], found))) {
+    delete state.pendingPages[key];
+    dirty = true;
+  }
+  if (dirty || !observed) await save(state);
+  if (changed) scheduleWebhookPush();
+  return { found, token: state.pendingPages?.[key] || crypto.randomUUID(), device: state.device };
+}
+
+async function captureTabs({ repair = false, strict = false } = {}) {
   const tabs = await browser.tabs.query({ url: SITE });
+  const damaged = new Set(), captured = new Set();
   await Promise.all(tabs.map(async (tab) => {
     let response;
     try { response = await browser.tabs.sendMessage(tab.id, { type: "capture" }); }
-    catch { return; }
-    if (response?.error) throw new Error(response.error);
+    catch {
+      if (strict) throw new Error("Не удалось прочитать все вкладки. Обновите открытую карту.");
+      return;
+    }
+    if (strict && !response) throw new Error("Обновите вкладку карты и повторите экспорт");
+    if (repair && response?.invalid) damaged.add(tab.id);
+    else if (response?.error) throw new Error(response.error);
+    else if (response?.ok) captured.add(pageKey(tab.url, tab));
   }));
+  return { damaged, captured };
 }
 
-async function notifyTabs() {
-  const tabs = await browser.tabs.query({ url: SITE });
-  await Promise.all(tabs.map((tab) => browser.tabs.sendMessage(tab.id, { type: "reconcile" }).catch(() => {})));
+async function notifyTabs(damaged, result) {
+  try {
+    const tabs = await browser.tabs.query({ url: SITE });
+    const applied = await Promise.all(tabs.map(async (tab) => {
+      const message = damaged?.has(tab.id)
+        ? { type: "repair", ...result, token: crypto.randomUUID() }
+        : { type: "reconcile" };
+      return (await browser.tabs.sendMessage(tab.id, message))?.ok;
+    }));
+    if (applied.every(Boolean)) return "";
+  } catch {
+    // The local copy was already saved even if a tab closed or stopped responding.
+  }
+  return "Прогресс сохранён в расширении. Не все вкладки карты обновились. Проверьте свободное место и обновите карту.";
 }
 
-async function status(patch) {
-  const old = await browser.storage.local.get("driveStatus");
-  await browser.storage.local.set({ driveStatus: { ...old.driveStatus, ...patch } });
+async function status(provider, patch) {
+  const key = provider + "Status";
+  const old = await browser.storage.local.get(key);
+  await browser.storage.local.set({ [key]: { ...old[key], ...patch } });
 }
 
-async function webhookStatus(patch) {
-  const old = await browser.storage.local.get("webhookStatus");
-  await browser.storage.local.set({ webhookStatus: { ...old.webhookStatus, ...patch } });
-}
-
-async function activeProvider() {
-  const { syncProvider, webhookConfig, driveAuth } = await browser.storage.local.get([
-    "syncProvider",
-    "webhookConfig",
-    "driveAuth",
-  ]);
-  if (syncProvider === "webhook" && webhookConfig) return "webhook";
-  if (syncProvider === "drive" && driveAuth) return "drive";
+function selected({ syncProvider, webhookConfig, driveAuth }) {
+  if (syncProvider === "webhook") return webhookConfig ? "webhook" : null;
+  if (syncProvider === "drive") return driveAuth ? "drive" : null;
+  if (syncProvider) return null;
   if (webhookConfig) return "webhook";
   if (driveAuth) return "drive";
   return null;
 }
 
+async function syncInfo() {
+  const stored = await browser.storage.local.get(["syncProvider", "webhookConfig", "driveAuth", "driveStatus", "webhookStatus", "alarmWarning"]);
+  const details = (provider, connected) => {
+    const saved = stored[provider + "Status"] || {};
+    return { ...saved, connected: Boolean(connected), syncing: busyProvider === provider && Boolean(saved.syncing) };
+  };
+  return {
+    provider: selected(stored),
+    alarmWarning: stored.alarmWarning,
+    webhookUrl: stored.webhookConfig?.url || "",
+    webhookStatus: details("webhook", stored.webhookConfig),
+    driveStatus: details("drive", stored.driveAuth),
+  };
+}
+
+async function activeProvider() {
+  return selected(await browser.storage.local.get(["syncProvider", "webhookConfig", "driveAuth"]));
+}
+
 async function updateAlarm() {
   const provider = await activeProvider();
-  const periodInMinutes = provider === "webhook" ? 5 : 1;
-  await browser.alarms.create("wuwa-drive-sync", { periodInMinutes });
+  if (alarmRetry !== null) clearTimeout(alarmRetry);
+  alarmRetry = null;
+  try {
+    if (provider) {
+      const periodInMinutes = provider === "webhook" ? 5 : 1;
+      await browser.alarms.create("wuwa-drive-sync", { periodInMinutes });
+    } else await browser.alarms.clear?.("wuwa-drive-sync");
+  } catch {
+    const alarmWarning = provider
+      ? "Сервис подключён. Не удалось настроить расписание. Доступна ручная синхронизация."
+      : "Сервис отключён. Не удалось удалить расписание.";
+    if (typeof setTimeout === "function") {
+      alarmRetry = setTimeout(() => updateAlarm().catch(() => {}), 15000);
+    }
+    await browser.storage.local.set({ alarmWarning });
+    return alarmWarning;
+  }
+  await browser.storage.local.remove("alarmWarning");
+  return "";
 }
 
 function clearWebhookPush() {
@@ -143,154 +229,159 @@ function scheduleWebhookPush() {
   clearWebhookPush();
   pushTimer = setTimeout(() => {
     pushTimer = null;
-    activeProvider().then((provider) => {
-      if (provider === "webhook") return sync("webhook");
-    }).catch(() => {});
+    sync("webhook", { automatic: true }).catch(() => {});
   }, 3000);
 }
 
-async function syncDrive(currentEpoch, check) {
-  const { driveAuth } = await browser.storage.local.get("driveAuth");
-  if (!driveAuth) return;
-  if (!await browser.permissions.contains(G.CONSENT)) {
-    throw new Error("Firefox запретил передачу данных. Подключите Google Drive заново.");
-  }
-  await status({ connected: true, syncing: true, error: "" });
-  const drive = new G.Drive(driveAuth, async (auth) => {
+async function readDrive(auth, remote, check, connecting) {
+  const drive = new G.Drive(auth, async (updated) => {
     check();
-    await browser.storage.local.set({ driveAuth: auth });
+    if (!connecting) await browser.storage.local.set({ driveAuth: updated });
   }, check);
-  await captureTabs();
-  check();
-  const files = await drive.list();
-  const remote = [];
-  for (const file of files) remote.push(await drive.read(file.id));
-  check();
-  const snapshot = await serial(async () => {
-    check();
-    const state = await load();
-    for (const data of remote) S.merge(state, data);
-    await save(state, true);
-    return S.payload(state);
-  });
-  check();
-  const ownIndex = files.findIndex((file, i) => remote[i].device === snapshot.device &&
-    file.appProperties?.device === snapshot.device);
-  const own = ownIndex < 0 ? null : files[ownIndex];
-  if (!own || JSON.stringify(remote[ownIndex]) !== JSON.stringify(snapshot)) {
-    await drive.write(own?.id, snapshot);
+  let own, fileId;
+  for (const file of await drive.list()) {
+    const data = await drive.read(file.id);
+    S.merge(remote, data);
+    if (!own && data.device === remote.device && file.appProperties?.device === remote.device) {
+      own = data;
+      fileId = file.id;
+    }
   }
-  check();
-  await status({ connected: true, syncing: false, error: "", lastSync: new Date().toISOString() });
-  await notifyTabs();
+  return { own, write: (snapshot) => drive.write(fileId, snapshot), credentials: () => ({ driveAuth: drive.auth }) };
 }
 
-async function syncWebhook(currentEpoch, check) {
-  const { webhookConfig } = await browser.storage.local.get("webhookConfig");
-  if (!webhookConfig) return;
-  const config = W.normalizeConfig(webhookConfig);
-  if (!await browser.permissions.contains(W.CONSENT)) {
-    throw new Error("Firefox запретил передачу данных. Подключите сервер заново.");
+async function readWebhook(config, remote, check) {
+  const client = new W.WebhookClient(config, check);
+  let own;
+  for await (const data of client.snapshots()) {
+    S.merge(remote, data);
+    if (data.device === remote.device) own = data;
   }
-  if (!await browser.permissions.contains(W.hostPermission(config))) {
+  return { own, write: (snapshot) => client.push(snapshot), credentials: () => ({ webhookConfig: config }) };
+}
+
+function mergeRemote(state, remote, since) {
+  // Only edits advance the clock. A site first seen during the request may contain stale marks.
+  const edits = [];
+  if (state.clock > since) {
+    for (const [id, [present, clock]] of Object.entries(state.records)) {
+      if (clock > since) edits.push([id, present]);
+    }
+  }
+  S.merge(state, remote);
+  S.edit(state, edits);
+  return S.payload(state);
+}
+
+async function exchange(provider, settings, connecting, check) {
+  const webhook = provider === "webhook";
+  const consent = webhook ? W.CONSENT : G.CONSENT;
+  if (!await browser.permissions.contains(consent)) {
+    throw new Error("Firefox запретил передачу данных. Подключите синхронизацию заново.");
+  }
+  if (webhook && !await browser.permissions.contains(W.hostPermission(settings))) {
     throw new Error("Нет разрешения Firefox на доступ к адресу сервера. Подключите сервер заново.");
   }
-  await webhookStatus({ connected: true, syncing: true, error: "" });
-  const client = new W.WebhookClient(config, check);
+  check();
+  if (!webhook && connecting) settings = await G.authorize();
+  check();
   await captureTabs();
+  const before = await serial(load);
   check();
-  const remote = await client.pull();
+  const remote = S.create(before.device);
+  const target = webhook
+    ? await readWebhook(settings, remote, check)
+    : await readDrive(settings, remote, check, connecting);
   check();
-  const snapshot = await serial(async () => {
-    check();
-    const state = await load();
-    for (const data of remote) S.merge(state, data);
-    await save(state, true);
-    return S.payload(state);
+  const draft = await serial(load);
+  const uploadClock = draft.clock;
+  const snapshot = mergeRemote(draft, S.payload(remote), before.clock);
+  check();
+  // JSONB can reorder object keys, but preserves the order of the record arrays.
+  const sent = JSON.stringify(snapshot.records);
+  if (!target.own || JSON.stringify(target.own.records) !== sent) await target.write(snapshot);
+  check();
+  const changedDuringWrite = await serial(async () => {
+    const current = await load();
+    // Rebase only taps made after the upload started on the exact version the server accepted.
+    const latest = mergeRemote(current, snapshot, uploadClock);
+    const extra = {
+      [provider + "Status"]: { connected: true, syncing: false, error: "", lastSync: new Date().toISOString() },
+    };
+    if (connecting) Object.assign(extra, target.credentials(), { syncProvider: provider });
+    await save(current, true, extra, check);
+    return JSON.stringify(latest.records) !== sent;
   });
-  check();
-  const own = remote.find((item) => item.device === snapshot.device);
-  if (!own || JSON.stringify(own) !== JSON.stringify(snapshot)) {
-    await client.push(snapshot);
-  }
-  check();
-  await webhookStatus({ connected: true, syncing: false, error: "", lastSync: new Date().toISOString() });
-  await notifyTabs();
+  const alarmWarning = connecting ? await updateAlarm() : "";
+  const warning = await notifyTabs();
+  if (warning) await status(provider, { warning });
+  if (changedDuringWrite) sync(provider, { automatic: true }).catch(() => {});
+  return [alarmWarning, warning].filter(Boolean).join(" ");
 }
 
-async function sync(providerOverride = null) {
-  if (running) return running;
-  if (connecting) return;
-  const provider = providerOverride || await activeProvider();
-  if (!provider) return;
+function sync(requested = null, { connect = false, config, automatic = false } = {}) {
   const currentEpoch = epoch;
-  const check = () => { if (epoch !== currentEpoch) throw new Error("Подключение изменилось; синхронизация остановлена"); };
-  running = (async () => {
-    if (provider === "webhook") await syncWebhook(currentEpoch, check);
-    else if (provider === "drive") await syncDrive(currentEpoch, check);
-  })().catch(async (error) => {
-    if (epoch === currentEpoch) {
-      const patch = { syncing: false, error: error.message || "Ошибка синхронизации" };
-      if (provider === "webhook") await webhookStatus(patch);
-      else await status(patch);
+  const check = () => {
+    if (epoch !== currentEpoch) throw new Error("Подключение изменилось, синхронизация остановлена");
+  };
+  // Queue before the first await. Page messages use a separate queue during network I/O.
+  const task = cloudQueue.then(async () => {
+    const stored = await browser.storage.local.get(["syncProvider", "webhookConfig", "driveAuth"]);
+    const active = selected(stored);
+    const provider = requested || active;
+    if (!provider || (automatic && active !== provider)) return;
+    check();
+    const existing = provider === "webhook" ? stored.webhookConfig : stored.driveAuth;
+    if (!connect && !existing) throw new Error("Сначала подключите выбранный сервис");
+    busyProvider = provider;
+    try {
+      await status(provider, { connected: Boolean(existing), syncing: true, error: "" });
+      const settings = provider === "webhook" ? W.normalizeConfig(connect ? config : existing) : existing;
+      return await exchange(provider, settings, connect, check);
+    } catch (error) {
+      if (epoch === currentEpoch) {
+        await status(provider, { syncing: false, error: error.message || "Ошибка синхронизации" });
+      }
+      throw error;
+    } finally {
+      busyProvider = null;
     }
-    throw error;
-  }).finally(() => { running = null; });
-  return running;
+  });
+  cloudQueue = task.catch(() => {});
+  return task;
 }
 
-async function connect() {
-  if (connecting || running) throw new Error("Дождитесь завершения текущего подключения или синхронизации");
-  if (!await browser.permissions.contains(G.CONSENT)) throw new Error("Разрешите Firefox передачу данных для синхронизации");
-  connecting = true;
-  const currentEpoch = ++epoch;
-  try {
-    const auth = await G.authorize();
-    if (epoch !== currentEpoch) throw new Error("Подключение отменено");
-    await browser.storage.local.set({ driveAuth: auth, syncProvider: "drive" });
-    await status({ connected: true, syncing: false, error: "", lastSync: null });
-    await updateAlarm();
-  } finally {
-    connecting = false;
-  }
-  await sync("drive");
-  return { ok: true };
+async function disconnect(provider) {
+  ++epoch;
+  if (provider === "webhook") clearWebhookPush();
+  const active = await activeProvider();
+  if (active === provider) await browser.storage.local.set({ syncProvider: "off" });
+  await browser.storage.local.remove(provider === "drive" ? "driveAuth" : "webhookConfig");
+  await status(provider, { connected: false, syncing: false, error: "", warning: "", lastSync: null });
+  if (busyProvider && busyProvider !== provider) await status(busyProvider, { syncing: false });
+  return updateAlarm();
 }
 
-async function connectWebhook(rawConfig) {
-  if (connecting || running) throw new Error("Дождитесь завершения текущего подключения или синхронизации");
-  const config = W.normalizeConfig(rawConfig);
-  if (!await browser.permissions.contains(W.CONSENT)) {
-    throw new Error("Разрешите Firefox передачу данных для синхронизации");
-  }
-  if (!await browser.permissions.contains(W.hostPermission(config))) {
-    throw new Error("Разрешите Firefox доступ к домену сервера синхронизации");
-  }
-  connecting = true;
-  clearWebhookPush();
-  const currentEpoch = ++epoch;
-  const { webhookConfig: previousConfig, syncProvider: previousProvider } = await browser.storage.local.get([
-    "webhookConfig",
-    "syncProvider",
-  ]);
-  try {
-    await browser.storage.local.set({ webhookConfig: config, syncProvider: "webhook" });
-    await webhookStatus({ connected: true, syncing: false, error: "", lastSync: null });
-  } finally {
-    connecting = false;
-  }
-  try {
-    await sync("webhook");
-    await updateAlarm();
-  } catch (error) {
-    if (epoch === currentEpoch && !previousConfig) {
-      await browser.storage.local.remove("webhookConfig");
-      if (previousProvider) await browser.storage.local.set({ syncProvider: previousProvider });
-      await webhookStatus({ connected: false, syncing: false, error: error.message || "Ошибка подключения", lastSync: null });
+async function applyProgress(msg) {
+  const incoming = P.normalizeFound(msg.found);
+  const replace = msg.mode === "replace";
+  if (!replace && msg.mode !== "merge") throw new Error("Неизвестный режим импорта");
+  const { damaged, captured } = await captureTabs({ repair: replace && msg.repair === true });
+  const result = await serial(async () => {
+    const state = await load();
+    if (replace) {
+      S.replace(state, incoming);
+      const known = Object.keys(state.pages);
+      state.pendingReplace = !known.length;
+      state.pendingPages = replacementPages(known, captured);
+    } else {
+      S.edit(state, incoming.map((id) => [id, true]));
     }
-    throw error;
-  }
-  return { ok: true };
+    await save(state, true);
+    return { found: S.found(state), device: state.device };
+  });
+  scheduleWebhookPush();
+  return { found: result.found, warning: await notifyTabs(damaged, result) };
 }
 
 async function handle(msg, sender) {
@@ -298,62 +389,39 @@ async function handle(msg, sender) {
   if (msg.type === "page-sync") return serial(() => pageSync(msg, sender));
   if (sender.tab && siteOrigin(sender.url)) return;
   if (!sender.url?.startsWith(browser.runtime.getURL(""))) return;
-  if (msg.type === "drive-connect") return connect();
-  if (msg.type === "drive-sync") { await sync("drive"); return { ok: true }; }
-  if (msg.type === "drive-disconnect") {
-    ++epoch;
-    await browser.storage.local.remove("driveAuth");
-    const { webhookConfig } = await browser.storage.local.get("webhookConfig");
-    if (webhookConfig) await browser.storage.local.set({ syncProvider: "webhook" });
-    await status({ connected: false, syncing: false, error: "", lastSync: null });
-    await updateAlarm();
-    return { ok: true };
+  if (msg.type === "drive-connect" || msg.type === "webhook-connect") {
+    const warning = await sync(msg.type === "drive-connect" ? "drive" : "webhook", { connect: true, config: msg.config });
+    return { ok: true, warning };
   }
-  if (msg.type === "webhook-connect") return connectWebhook(msg.config);
-  if (msg.type === "webhook-sync") { await sync("webhook"); return { ok: true }; }
-  if (msg.type === "webhook-disconnect") {
-    ++epoch;
-    clearWebhookPush();
-    await browser.storage.local.remove("webhookConfig");
-    const { driveAuth } = await browser.storage.local.get("driveAuth");
-    if (driveAuth) await browser.storage.local.set({ syncProvider: "drive" });
-    await webhookStatus({ connected: false, syncing: false, error: "", lastSync: null });
-    await updateAlarm();
-    return { ok: true };
+  if (msg.type === "drive-sync" || msg.type === "webhook-sync") {
+    return { ok: true, warning: await sync(msg.type === "drive-sync" ? "drive" : "webhook") };
+  }
+  if (msg.type === "drive-disconnect" || msg.type === "webhook-disconnect") {
+    return { ok: true, warning: await disconnect(msg.type === "drive-disconnect" ? "drive" : "webhook") };
   }
   if (msg.type === "sync-provider-set") {
+    if (busyProvider) throw new Error("Дождитесь завершения синхронизации");
     if (msg.provider !== "webhook" && msg.provider !== "drive") throw new Error("Неизвестный способ синхронизации");
+    const key = msg.provider === "webhook" ? "webhookConfig" : "driveAuth";
+    if (!(await browser.storage.local.get(key))[key]) throw new Error("Сначала подключите выбранный сервис");
     await browser.storage.local.set({ syncProvider: msg.provider });
-    await updateAlarm();
-    return { ok: true };
+    return { ok: true, warning: await updateAlarm() };
   }
-  if (msg.type === "progress-apply") {
-    await captureTabs();
-    const result = await serial(async () => {
-      const state = await load();
-      const incoming = P.normalizeFound(msg.found);
-      if (msg.mode === "merge") S.edit(state, incoming.map((id) => [id, true]));
-      else if (msg.mode === "replace") S.replace(state, incoming);
-      else throw new Error("Неизвестный режим импорта");
-      await save(state, true);
-      return { found: S.found(state) };
-    });
-    await notifyTabs();
-    scheduleWebhookPush();
-    return result;
+  if (msg.type === "progress-apply") return applyProgress(msg);
+  if (msg.type === "sync-info") return syncInfo();
+  if (msg.type === "progress-export") {
+    await captureTabs({ strict: true });
+    return { found: S.found(await serial(load)) };
   }
   if (msg.type === "progress-init") {
-    await serial(load);
-    await captureTabs();
-    const { driveAuth, webhookConfig, syncProvider } = await browser.storage.local.get([
-      "driveAuth",
-      "webhookConfig",
-      "syncProvider",
-    ]);
-    await status({ connected: Boolean(driveAuth), syncing: Boolean(running) });
-    await webhookStatus({ connected: Boolean(webhookConfig), syncing: Boolean(running) });
-    const provider = syncProvider || (webhookConfig ? "webhook" : driveAuth ? "drive" : "webhook");
-    return { configured: Boolean(globalThis.WUWA_OAUTH?.clientId), provider };
+    let warning = "";
+    try {
+      await serial(load);
+      await captureTabs();
+    } catch (error) {
+      warning = error.message || "Не удалось прочитать карту";
+    }
+    return { provider: await activeProvider(), warning };
   }
 }
 
