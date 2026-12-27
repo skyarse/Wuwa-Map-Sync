@@ -11,7 +11,7 @@ android {
         }
     }
 
-    val appVersion = providers.environmentVariable("MAP_VERSION").orElse("1.2.1").get()
+    val appVersion = providers.environmentVariable("MAP_VERSION").orElse("1.3.0").get()
     val parts = appVersion.split('.').map { it.toInt() }
     require(parts.size == 3 && parts.all { it in 0..999 })
     val computedVersionCode = parts[0] * 1000000 + parts[1] * 1000 + parts[2]

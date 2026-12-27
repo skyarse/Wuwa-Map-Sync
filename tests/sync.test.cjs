@@ -79,7 +79,7 @@ function device(remote, initial = {}) {
   const browser = {
     storage: { local: storage },
     permissions: { contains: async () => true },
-    runtime: { getURL: (p) => "moz-extension://test/" + p, getManifest: () => ({ version: "1.2.1" }),
+    runtime: { getURL: (p) => "moz-extension://test/" + p, getManifest: () => require("../manifest.json"),
       onMessage: listeners, onInstalled, onStartup: event() },
     alarms: { create: async () => {}, onAlarm: event() },
     tabs: {
