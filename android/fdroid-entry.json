@@ -3,6 +3,7 @@
     "project": "Wuwa-Map-Sync",
     "name": "WuWa Map Sync",
     "asset": "WuWa-Map-Sync-{version}-android.apk",
+    "signer_sha256": "67b83a15e228212317291be54c50b3395da6d687764d118ebc5303a1f8436b31",
     "license": "GPL-3.0-only",
     "categories": ["Games"],
     "summary": "Track WuWa map progress and sync with desktop Firefox",
