@@ -1,4 +1,4 @@
-name: Sign & Release XPI
+name: Sign & Release XPI and APK
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: Publish GitHub Release with signed XPI and updates.json
+        description: Publish GitHub Release with signed XPI, APK and updates.json
         type: boolean
         default: true
 
@@ -20,8 +20,10 @@ permissions:
 
 jobs:
   android:
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' || github.ref == 'refs/heads/main'
     uses: ./.github/workflows/android.yml
+    with:
+      sign_release: true
     secrets:
       ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -30,7 +32,7 @@ jobs:
 
   sign-and-release:
     needs: android
-    if: ${{ !cancelled() && (needs.android.result == 'success' || needs.android.result == 'skipped') }}
+    if: needs.android.outputs.signed == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
@@ -120,17 +122,17 @@ jobs:
           (cd dist/release && sha256sum "$SIGNED_NAME" updates.json > SHA256SUMS)
           cat dist/release/SHA256SUMS
 
-      - name: Download companion for the same tag
-        if: needs.android.outputs.signed == 'true'
+      - name: Download signed companion
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: map-companion-android
           path: companion-apk
       - name: Include verified Android APK in release checksums
-        if: needs.android.outputs.signed == 'true'
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           (cd companion-apk && sha256sum -c SHA256SUMS)
-          cp companion-apk/*.apk dist/release/
+          cp "companion-apk/WuWa-Map-Sync-$VERSION-android.apk" dist/release/
           cat companion-apk/SHA256SUMS >> dist/release/SHA256SUMS
 
       - name: Upload signed XPI artifact

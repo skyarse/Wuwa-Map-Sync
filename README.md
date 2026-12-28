@@ -9,9 +9,11 @@ WuWa Map Progress — расширение для настольного Firefox
 и откройте его в настольном Firefox. После обновления перезагрузите открытые вкладки карты.
 Поддержка Firefox для Android пока не заявлена.
 
-## Map Companion для Android 10+ (тестовая версия)
+## Map Companion для Android 10+
 
-Тестовая сборка доступна в разделе [Actions → Android](https://github.com/skyarse/Wuwa-Map-Sync/actions/workflows/android.yml) в артефакте `map-companion-android`. Распакуйте ZIP и откройте APK на телефоне. Тестовая версия устанавливается отдельно от будущей стабильной. Перед переходом экспортируйте JSON или синхронизируйте отметки.
+Добавьте [Skyarse Android](https://skyarse.github.io/fdroid-repo/) в F-Droid или Droid-ify и установите **WuWa Map Sync**. На телефоне приложение называется **Map Companion**. Подписанный файл `WuWa-Map-Sync-<версия>-android.apk` также доступен в [последнем релизе](https://github.com/skyarse/Wuwa-Map-Sync/releases/latest).
+
+Тестовая сборка из [Actions → Android](https://github.com/skyarse/Wuwa-Map-Sync/actions/workflows/android.yml) устанавливается отдельно. Перед переходом экспортируйте отметки в JSON и импортируйте их в стабильную версию или синхронизируйте обе версии через n8n. Удаляйте тестовую сборку после проверки прогресса.
 
 Откройте настройки через шестерёнку. Укажите тот же HTTPS-адрес вебхука n8n, имя заголовка и ключ, что в Firefox. Нажмите «Проверить связь», затем «Подключить». Проверка только читает снимки. Подключение объединяет прогресс устройств. Ключ хранится на телефоне в зашифрованном виде. Встроенная карта загружается с WuWaBuild и требует интернета. После потери связи изменения остаются на устройстве до повторной синхронизации при открытом приложении.
 
@@ -109,7 +111,7 @@ node scripts/package.mjs
 ### Постоянная установка с автоподписью Mozilla (unlisted)
 
 Обычный Firefox требует подпись Mozilla для постоянной установки. Чтобы не отправлять
-архив вручную каждый раз, в репозитории настроен workflow `Sign & Release XPI`:
+архив вручную каждый раз, в репозитории настроен workflow `Sign & Release XPI and APK`.
 
 1. Один раз откройте [страницу API-ключей Mozilla](https://addons.mozilla.org/developers/addon/api/key/),
    войдите в аккаунт Mozilla и сгенерируйте пару ключей (`JWT issuer` и `JWT secret`).
@@ -117,7 +119,8 @@ node scripts/package.mjs
    - `AMO_JWT_ISSUER` — значение `JWT issuer`
    - `AMO_JWT_SECRET` — значение `JWT secret`
    - *(опционально, только для запасного Google Drive)* `WUWA_OAUTH_CLIENT_ID` и `WUWA_OAUTH_CLIENT_SECRET`
-3. Запустите workflow **Sign & Release XPI** вручную (или запушьте тег `v<version>`,
+   - Для Android укажите `ANDROID_KEYSTORE_BASE64` (хранилище PKCS12 в Base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` и `ANDROID_KEY_PASSWORD`. Отпечаток сертификата APK должен совпадать с `signer_sha256` в [карточке F-Droid](android/fdroid-entry.json).
+3. Запустите **Sign & Release XPI and APK** вручную из `main` (или запушьте тег `v<version>`,
    совпадающий с `version` в `manifest.json`). При каждом новом подписании версию в
    `manifest.json` нужно увеличивать — Mozilla не подписывает одну и ту же версию повторно.
 4. Скачайте `wuwa-map-progress-<version>-signed.xpi` из GitHub Releases и перетащите файл
