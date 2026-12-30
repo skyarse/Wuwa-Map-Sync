@@ -50,24 +50,6 @@ function collectManifestAssets(manifest) {
   return [...assets];
 }
 
-function buildOauthConfig() {
-  const localPath = path.join(ROOT, "oauth-config.js");
-  if (process.env.WUWA_OAUTH_CLIENT_ID) {
-    const clientId = process.env.WUWA_OAUTH_CLIENT_ID.trim();
-    const clientSecret = (process.env.WUWA_OAUTH_CLIENT_SECRET || "").trim();
-    return (
-      "globalThis.WUWA_OAUTH = Object.freeze({\n" +
-      `  clientId: ${JSON.stringify(clientId)},\n` +
-      `  clientSecret: ${JSON.stringify(clientSecret)},\n` +
-      "});\n"
-    );
-  }
-  if (fs.existsSync(localPath)) {
-    return fs.readFileSync(localPath, "utf8");
-  }
-  return fs.readFileSync(path.join(ROOT, "oauth-config.example.js"), "utf8");
-}
-
 function sha256File(filePath) {
   return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
 }
@@ -127,7 +109,8 @@ try {
     fs.copyFileSync(path.join(ROOT, rel), path.join(stageDir, rel));
   }
   fs.cpSync(path.join(ROOT, "icons"), path.join(stageDir, "icons"), { recursive: true });
-  fs.writeFileSync(path.join(stageDir, "oauth-config.js"), buildOauthConfig(), "utf8");
+  // Credentials for an unpacked developer profile must never enter a distributable XPI.
+  fs.copyFileSync(path.join(ROOT, "oauth-config.example.js"), path.join(stageDir, "oauth-config.js"));
 
   for (const rel of collectManifestAssets(manifest)) {
     const target = path.join(stageDir, rel);

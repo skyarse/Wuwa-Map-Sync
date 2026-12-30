@@ -528,13 +528,14 @@ async function popup(d, inTab = true) {
 
 test("popup initializes and preserves file import and Drive controls", async () => {
   const d = device(cloud()), p = d.page(["map::1"]);
+  d.ctx.WUWA_OAUTH = undefined;
   await p.capture();
-  const { elements, ctx } = await popup(d);
+  const { elements, requestedPermissions } = await popup(d);
   assert.equal(elements.get("#drive-line").textContent, "Не подключён");
   assert.equal(elements.get("#drive-sync").disabled, true);
-  ctx.WUWA_OAUTH = { clientId: "", clientSecret: "" };
+  assert.equal(elements.get("#drive-connect").disabled, true);
   await elements.get("#drive-connect").listeners.click();
-  assert.match(elements.get("#status").textContent, /не настроен вход Google/);
+  assert.equal(requestedPermissions.length, 0);
   await elements.get("#replace").listeners.click();
   elements.get("#file").files = [{ text: async () => '["map::imported"]' }];
   await elements.get("#file").listeners.change();
@@ -545,6 +546,93 @@ test("popup initializes and preserves file import and Drive controls", async () 
   await elements.get("#file").listeners.change();
   await p.capture();
   assert.deepEqual(d.data.backup.found, ["map::extra", "map::imported"]);
+});
+
+test("Drive setup requires a Desktop client and does not expose malformed file contents", async () => {
+  const d = device(cloud());
+  d.ctx.WUWA_OAUTH = undefined;
+  const toolbar = await popup(d, false);
+  assert.equal(toolbar.elements.get("#drive-fields").hidden, true);
+  await toolbar.elements.get("#drive-connect").listeners.click();
+  assert.match(toolbar.createdTabs[0].url, /tab=1&provider=drive/);
+  const { elements, requestedPermissions } = await popup(d);
+  const input = elements.get("#drive-client");
+  assert.equal(elements.get("#drive-fields").hidden, false);
+  for (const text of ['{"private-data"', '{"web":{}}', '["map::1"]',
+    '{"installed":{"client_id":"123-demo.apps.googleusercontent.com"}}', "x".repeat(16385)]) {
+    input.files = [new Blob([text])];
+    await input.listeners.change();
+    assert.equal(elements.get("#drive-connect").disabled, true);
+    assert.equal(elements.get("#status").dataset.kind, "bad");
+    assert.doesNotMatch(elements.get("#status").textContent, /private-data/);
+  }
+  assert.equal(requestedPermissions.length, 0);
+  assert.equal(d.data.driveAuth, undefined);
+});
+
+test("imported Drive client survives restart and refresh, stays private and is removed on disconnect", async () => {
+  const remote = cloud(), calls = [];
+  const normal = remote.fetch.bind(remote);
+  remote.fetch = async (url, opts) => {
+    if (url !== "https://oauth2.googleapis.com/token") return normal(url, opts);
+    calls.push(new URLSearchParams(opts.body));
+    return Response.json({ access_token: "access", expires_in: 3600,
+      refresh_token: calls.length === 1 ? "refresh" : undefined });
+  };
+  const d = device(remote);
+  d.ctx.WUWA_OAUTH = undefined;
+  const h = oauthHarness();
+  d.ctx.browser.identity = h.ctx.browser.identity;
+  const { elements } = await popup(d);
+  const input = elements.get("#drive-client");
+  const installed = { client_id: "321-local.apps.googleusercontent.com", client_secret: "test-local-value",
+    token_uri: "https://unused.invalid/", auth_uri: "https://unused.invalid/" };
+  input.files = [new Blob([JSON.stringify({ installed })])];
+  await input.listeners.change();
+  assert.equal(elements.get("#drive-connect").disabled, false);
+  assert.equal(d.data.driveAuth, undefined);
+  await elements.get("#drive-connect").listeners.click();
+  assert.equal(h.authURL.hostname, "accounts.google.com");
+  assert.equal(h.authURL.searchParams.get("client_id"), installed.client_id);
+  assert.equal(h.authURL.href.includes(installed.client_secret), false);
+  assert.equal(d.data.driveAuth.refreshToken, "refresh");
+  const b = device(remote, d.data);
+  b.ctx.WUWA_OAUTH = undefined;
+  b.data.driveAuth.expiresAt = 0;
+  await b.sync();
+  assert.deepEqual(calls.map(c => c.get("grant_type")), ["authorization_code", "refresh_token"]);
+  for (const c of calls) assert.equal(c.get("client_secret"), installed.client_secret);
+  const info = await b.ok({ type: "sync-info" });
+  assert.equal(info.driveStatus.configured, true);
+  const reopened = await popup(b);
+  assert.equal(reopened.elements.get("#drive-connect").disabled, false);
+  assert.equal(JSON.stringify([info, await b.ok({ type: "progress-export" }), ...remote.files.values()])
+    .includes(installed.client_secret), false);
+  const saved = clone(b.data.driveAuth);
+  b.ctx.browser.identity = oauthHarness("bad-state").ctx.browser.identity;
+  const rejected = await b.send({ type: "drive-connect", config: { ...saved.client, clientSecret: "replacement" } });
+  assert.match(rejected.error, /проверить ответ/);
+  assert.deepEqual(b.data.driveAuth, saved);
+  await b.ok({ type: "drive-disconnect" });
+  assert.equal(JSON.stringify(b.data).includes(installed.client_secret), false);
+});
+
+test("a failed first Drive upload never saves the client or replaces the active webhook", async () => {
+  const remote = cloud();
+  const normal = remote.fetch.bind(remote);
+  remote.fetch = async (url, opts) => url === "https://oauth2.googleapis.com/token"
+    ? Response.json({ access_token: "access", refresh_token: "refresh", expires_in: 3600 })
+    : normal(url, opts);
+  remote.failWrite = true;
+  const d = device(remote, { webhookConfig: { url: "https://example.com/hook" }, syncProvider: "webhook" });
+  d.ctx.browser.identity = oauthHarness().ctx.browser.identity;
+  const result = await d.send({ type: "drive-connect", config: {
+    clientId: "123-demo.apps.googleusercontent.com", clientSecret: "rejected-value",
+  } });
+  assert.match(result.error, /503/);
+  assert.equal(d.data.driveAuth, undefined);
+  assert.equal(d.data.syncProvider, "webhook");
+  assert.equal(JSON.stringify(d.data).includes("rejected-value"), false);
 });
 
 test("unexpected site storage format stops sync and preserves progress on all devices", async () => {

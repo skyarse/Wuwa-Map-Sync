@@ -77,9 +77,6 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Stage extension files
-        env:
-          WUWA_OAUTH_CLIENT_ID: ${{ secrets.WUWA_OAUTH_CLIENT_ID }}
-          WUWA_OAUTH_CLIENT_SECRET: ${{ secrets.WUWA_OAUTH_CLIENT_SECRET }}
         run: node scripts/package.mjs --stage-dir dist/stage --stage-only
 
       - name: Lint staged extension
