@@ -127,7 +127,7 @@ node scripts/package.mjs
 
 ## Подключение Google Drive в Firefox
 
-В версии 1.3.0 из GitHub Releases импорт клиента Google ещё недоступен.
+Для импорта клиента Google в Firefox нужна версия расширения 1.3.1 или новее.
 
 1. В [Google Cloud](https://console.cloud.google.com/auth/clients) выберите свой проект,
    включите Google Drive API и добавьте разрешение `https://www.googleapis.com/auth/drive.appdata`.
