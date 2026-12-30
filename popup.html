@@ -189,13 +189,20 @@
         </div>
         <div id="panel-drive" hidden>
           <p id="drive-line" role="status">Проверяю подключение…</p>
+          <div id="drive-fields" hidden>
+            <div class="field">
+              <label for="drive-client">JSON клиента Google Cloud (Desktop app)</label>
+              <input id="drive-client" type="file" accept=".json,application/json" />
+            </div>
+            <p class="hint" id="drive-help"></p>
+          </div>
           <div class="actions">
             <button id="drive-connect" type="button">Подключить Google Drive</button>
             <button id="drive-activate" type="button" hidden>Включить автосинхронизацию с Drive</button>
             <button id="drive-sync" type="button" disabled>Синхронизировать сейчас</button>
             <button id="drive-disconnect" type="button" disabled>Отключить Google Drive</button>
           </div>
-          <p class="hint">Запасной вариант: двусторонняя синхронизация раз в минуту через закрытую папку приложения Google Drive.</p>
+          <p class="hint">Синхронизация раз в минуту через закрытую папку приложения Google Drive.</p>
         </div>
         <div class="actions">
           <button id="rescue" type="button" hidden>Скачать копию до синхронизации / импорта</button>

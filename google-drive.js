@@ -13,22 +13,34 @@
     }
   }
 
-  function config() {
-    const c = root.WUWA_OAUTH;
-    if (!/^\d+-[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$/.test(c?.clientId || "")) {
-      throw new Error("В этой сборке ещё не настроен вход Google. Нужен OAuth-клиент разработчика.");
+  function configured(c = root.WUWA_OAUTH) {
+    return typeof c?.clientId === "string" && /^\d+-[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$/.test(c.clientId) &&
+      typeof c.clientSecret === "string" && /^[a-zA-Z0-9_-]{1,512}$/.test(c.clientSecret);
+  }
+
+  function config(c = root.WUWA_OAUTH) {
+    if (!configured(c)) throw new Error("Выберите JSON клиента Google типа Desktop app и подключите Drive заново.");
+    return { clientId: c.clientId, clientSecret: c.clientSecret };
+  }
+
+  async function readClient(file) {
+    if (!file || file.size > 16384) throw new Error("Выберите JSON клиента Google размером до 16 КБ.");
+    let data;
+    try {
+      data = JSON.parse(await file.text());
+    } catch {
+      throw new Error("Не удалось прочитать JSON клиента Google.");
     }
-    return c;
+    if (!data?.installed || data.web) throw new Error("Нужен JSON клиента Google типа Desktop app.");
+    return config({ clientId: data.installed.client_id, clientSecret: data.installed.client_secret });
   }
 
   function base64(bytes) {
     return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   }
 
-  async function tokenRequest(params) {
-    const c = config();
-    const body = new URLSearchParams({ client_id: c.clientId, ...params });
-    if (c.clientSecret) body.set("client_secret", c.clientSecret);
+  async function tokenRequest(c, params) {
+    const body = new URLSearchParams({ client_id: c.clientId, client_secret: c.clientSecret, ...params });
     const res = await request("https://oauth2.googleapis.com/token", { method: "POST", body });
     const data = await res.json();
     if (!res.ok) {
@@ -46,8 +58,8 @@
     };
   }
 
-  async function authorize() {
-    const c = config();
+  async function authorize(client) {
+    const c = config(client);
     const verifier = base64(crypto.getRandomValues(new Uint8Array(48)));
     const challenge = base64(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
     const state = base64(crypto.getRandomValues(new Uint8Array(32)));
@@ -70,14 +82,14 @@
     if (response.searchParams.has("error")) throw new Error("Разрешение Google не получено");
     const code = response.searchParams.get("code");
     if (!code) throw new Error("Google не вернул код авторизации");
-    const auth = await tokenRequest({ code, code_verifier: verifier, redirect_uri: redirect, grant_type: "authorization_code" });
+    const auth = await tokenRequest(c, { code, code_verifier: verifier, redirect_uri: redirect, grant_type: "authorization_code" });
     if (!auth.refreshToken) throw new Error("Google не выдал постоянный доступ. Повторите подключение.");
-    return auth;
+    return { ...auth, client: c };
   }
 
   async function refresh(auth) {
     if (!auth?.refreshToken) throw new Error("Подключите Google Drive");
-    const next = await tokenRequest({ refresh_token: auth.refreshToken, grant_type: "refresh_token" });
+    const next = await tokenRequest(config(auth.client), { refresh_token: auth.refreshToken, grant_type: "refresh_token" });
     return { ...auth, ...next, refreshToken: next.refreshToken || auth.refreshToken };
   }
 
@@ -152,5 +164,5 @@
     }
   }
 
-  root.WuwaDrive = { CONSENT, config, authorize, Drive };
+  root.WuwaDrive = { CONSENT, configured, readClient, authorize, Drive };
 })(globalThis);

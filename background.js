@@ -186,7 +186,7 @@ async function syncInfo() {
     alarmWarning: stored.alarmWarning,
     webhookUrl: stored.webhookConfig?.url || "",
     webhookStatus: details("webhook", stored.webhookConfig),
-    driveStatus: details("drive", stored.driveAuth),
+    driveStatus: { ...details("drive", stored.driveAuth), configured: G.configured(stored.driveAuth?.client) },
   };
 }
 
@@ -283,7 +283,7 @@ async function exchange(provider, settings, connecting, check) {
     throw new Error("Нет разрешения Firefox на доступ к адресу сервера. Подключите сервер заново.");
   }
   check();
-  if (!webhook && connecting) settings = await G.authorize();
+  if (!webhook && connecting) settings = await G.authorize(settings);
   check();
   await captureTabs();
   const before = await serial(load);
@@ -336,7 +336,9 @@ function sync(requested = null, { connect = false, config, automatic = false } =
     busyProvider = provider;
     try {
       await status(provider, { connected: Boolean(existing), syncing: true, error: "" });
-      const settings = provider === "webhook" ? W.normalizeConfig(connect ? config : existing) : existing;
+      let settings = connect ? config : existing;
+      if (provider === "webhook") settings = W.normalizeConfig(settings);
+      else if (connect && !config) settings = existing?.client;
       return await exchange(provider, settings, connect, check);
     } catch (error) {
       if (epoch === currentEpoch) {

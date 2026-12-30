@@ -262,6 +262,10 @@ const webhookConnectBtn = document.querySelector("#webhook-connect");
 const webhookSyncBtn = document.querySelector("#webhook-sync");
 const webhookDisconnectBtn = document.querySelector("#webhook-disconnect");
 const driveLine = document.querySelector("#drive-line");
+const driveFields = document.querySelector("#drive-fields");
+const driveFile = document.querySelector("#drive-client");
+const driveHelp = document.querySelector("#drive-help");
+let driveClient;
 const connectBtn = document.querySelector("#drive-connect");
 const syncBtn = document.querySelector("#drive-sync");
 const disconnectBtn = document.querySelector("#drive-disconnect");
@@ -321,8 +325,15 @@ async function renderDrive() {
   driveLine.textContent = status.error || status.warning || (status.syncing ? "Синхронизация…" : status.connected ?
     "Подключено" + (status.lastSync ? " · " + formatWhen(status.lastSync) : " · ещё не синхронизировано") : "Не подключён");
   driveLine.dataset.kind = status.error || status.warning ? "bad" : "";
-  connectBtn.textContent = status.connected ? "Войти в Google повторно" : "Подключить Google Drive";
-  connectBtn.disabled = syncBusy || status.syncing;
+  driveFields.hidden = !IN_TAB;
+  driveFile.disabled = syncBusy || status.syncing;
+  if (driveClient) driveHelp.textContent = "После первого обмена настройки сохранятся в этом профиле Firefox.";
+  else if (status.configured) driveHelp.textContent = "Клиент настроен. Новый файл нужен только для смены клиента.";
+  else driveHelp.textContent = "Выберите файл клиента из Google Cloud. JSON с отметками карты сюда не подходит.";
+  connectBtn.textContent = !IN_TAB ? "Настроить Google Drive во вкладке" :
+    status.connected ? "Войти в Google повторно" : "Подключить Google Drive";
+  const canSignIn = driveFile.files[0] ? Boolean(driveClient) : status.configured;
+  connectBtn.disabled = syncBusy || status.syncing || (IN_TAB && !canSignIn);
   syncBtn.disabled = syncBusy || !status.connected || status.syncing;
   disconnectBtn.disabled = !status.connected;
 
@@ -355,6 +366,10 @@ async function syncAction(message, fallbackError) {
     const result = await browser.runtime.sendMessage(message);
     if (result?.error) throw new Error(result.error);
     if (message.type === "webhook-disconnect") webhookToken.value = "";
+    if (message.type === "drive-connect" || message.type === "drive-disconnect") {
+      driveClient = undefined;
+      driveFile.value = "";
+    }
     await refresh();
     const success = message.type.endsWith("-disconnect") ? "Сервис отключён. Копии сохранены." : "Готово.";
     setStatus(result.warning || success, result.warning ? "bad" : "ok");
@@ -411,20 +426,33 @@ webhookConnectBtn.addEventListener("click", async () => {
 webhookSyncBtn.addEventListener("click", () => syncAction({ type: "webhook-sync" }, "Ошибка синхронизации с сервером"));
 webhookDisconnectBtn.addEventListener("click", () => syncAction({ type: "webhook-disconnect" }, "Не удалось отключить сервер"));
 
+driveFile.addEventListener("change", async () => {
+  const file = driveFile.files[0];
+  driveClient = undefined;
+  connectBtn.disabled = true;
+  try {
+    const client = file && await globalThis.WuwaDrive.readClient(file);
+    if (driveFile.files[0] !== file) return;
+    driveClient = client;
+    setStatus(client ? "Файл проверен. Теперь войдите в Google." : "", "ok");
+  } catch (error) {
+    if (driveFile.files[0] !== file) return;
+    setStatus(error.message, "bad");
+  }
+  await renderDrive();
+});
+
 connectBtn.addEventListener("click", async () => {
   if (!IN_TAB) {
     await browser.tabs.create({ url: browser.runtime.getURL("popup.html?tab=1&provider=drive") });
     window.close();
     return;
   }
-  if (!globalThis.WUWA_OAUTH?.clientId) {
-    setStatus("В этой сборке ещё не настроен вход Google. Нужен OAuth-клиент разработчика; инструкция в README.md.", "bad");
-    return;
-  }
+  if (connectBtn.disabled) return;
   try {
     const permission = await browser.permissions.request(globalThis.WuwaDrive.CONSENT);
     if (!permission) { setStatus("Без разрешения Firefox синхронизация недоступна.", "bad"); return; }
-    await syncAction({ type: "drive-connect" }, "Ошибка Google Drive");
+    await syncAction({ type: "drive-connect", config: driveClient }, "Ошибка Google Drive");
   } catch (error) { setStatus(error.message || "Не удалось подключить Google Drive", "bad"); }
 });
 syncBtn.addEventListener("click", () => syncAction({ type: "drive-sync" }, "Ошибка Google Drive"));
