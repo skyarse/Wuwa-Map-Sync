@@ -3,10 +3,10 @@ name: Android
 on:
   push:
     branches: [main, dev]
-    paths: ['android/**', '.github/workflows/android.yml', 'manifest.json']
+    paths: ['android/**', '.github/workflows/android.yml', '.github/trivy.gradle', 'manifest.json']
   pull_request:
     branches: [main, dev]
-    paths: ['android/**', '.github/workflows/android.yml', 'manifest.json']
+    paths: ['android/**', '.github/workflows/android.yml', '.github/trivy.gradle', 'manifest.json']
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -54,7 +54,9 @@ jobs:
           echo "MAP_VERSION=$version" >> "$GITHUB_ENV"
       - name: Test, lint and build
         working-directory: android
-        run: ./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease
+        run: |
+          ./gradlew --init-script ../.github/trivy.gradle --write-locks testDebugUnitTest lintDebug assembleDebug assembleRelease
+          test -s app/gradle.lockfile
       - name: Sign release APK
         if: github.ref_type == 'tag' || (inputs.sign_release && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
         id: apk
@@ -98,6 +100,7 @@ jobs:
             echo "::error::APK certificate does not match the F-Droid catalog."
             exit 1
           fi
+          cp android/app/gradle.lockfile out/
           cp android/fdroid-entry.json out/
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - name: Verify debug APK

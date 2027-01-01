@@ -133,6 +133,7 @@ jobs:
         run: |
           (cd companion-apk && sha256sum -c SHA256SUMS)
           cp "companion-apk/WuWa-Map-Sync-$VERSION-android.apk" dist/release/
+          cp companion-apk/gradle.lockfile dist/release/
           cat companion-apk/SHA256SUMS >> dist/release/SHA256SUMS
 
       - name: Upload signed XPI artifact
@@ -147,7 +148,7 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: skyarse/ci-workflows/.github/workflows/trivy.yml@7cc365c77dd654e740cdff53b854055780722b17
+    uses: skyarse/ci-workflows/.github/workflows/trivy.yml@26dfc1a347c5e41be25f8025b2a3b3ecad2e8c3f
     with:
       apk-artifact: wuwa-map-progress-signed-xpi
       xpi-artifact: wuwa-map-progress-signed-xpi
