@@ -30,13 +30,16 @@ jobs:
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
-  sign-and-release:
+  sign:
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
     needs: android
     if: needs.android.outputs.signed == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -130,6 +133,7 @@ jobs:
         run: |
           (cd companion-apk && sha256sum -c SHA256SUMS)
           cp "companion-apk/WuWa-Map-Sync-$VERSION-android.apk" dist/release/
+          cp companion-apk/gradle.lockfile dist/release/
           cat companion-apk/SHA256SUMS >> dist/release/SHA256SUMS
 
       - name: Upload signed XPI artifact
@@ -139,24 +143,59 @@ jobs:
           path: dist/release/*
           if-no-files-found: error
 
+  security:
+    needs: sign
+    permissions:
+      contents: read
+      security-events: write
+    uses: skyarse/ci-workflows/.github/workflows/trivy.yml@d46b91cd7b1bcbd0db7476f2113a5d636cb97352
+    with:
+      apk-artifact: wuwa-map-progress-signed-xpi
+      xpi-artifact: wuwa-map-progress-signed-xpi
+      sarif-category: signed-release
+
+  publish:
+    needs: [sign, security]
+    if: github.event_name == 'push' || inputs.publish_release
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: wuwa-map-progress-signed-xpi
+          path: dist/release
+      - name: Confirm the Trivy security check is current before publishing
+        uses: skyarse/ci-workflows/.github/actions/trivy@d46b91cd7b1bcbd0db7476f2113a5d636cb97352
+        with:
+          phase: publish
+          valid-until: ${{ needs.security.outputs.valid-until }}
+          digest: ${{ needs.security.outputs.digest }}
+          package-dirs: |
+            dist/release
       - name: Publish GitHub Release
-        if: github.event_name == 'push' || inputs.publish_release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          BUILD_SHA: ${{ steps.meta.outputs.sha }}
-          TAG: ${{ steps.meta.outputs.tag }}
-          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_SHA: ${{ github.sha }}
+          TAG: ${{ needs.sign.outputs.tag }}
+          VERSION: ${{ needs.sign.outputs.version }}
         run: |
+          (cd dist/release && sha256sum --check SHA256SUMS)
+          assets=("dist/release/wuwa-map-progress-${VERSION}-signed.xpi" "dist/release/WuWa-Map-Sync-${VERSION}-android.apk" dist/release/updates.json dist/release/SHA256SUMS)
           TAG_SHA=$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | awk 'END {print $1}')
           if [[ -n "$TAG_SHA" && "$TAG_SHA" != "$BUILD_SHA" ]]; then
             echo "::error::Tag $TAG moved during signing."
             exit 1
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/release/* --clobber
+            gh release upload "$TAG" "${assets[@]}" --clobber
           else
-            gh release create "$TAG" dist/release/* \
+            gh release create "$TAG" "${assets[@]}" \
               --target "$BUILD_SHA" \
               --title "WuWa Map Progress ${VERSION}" \
               --generate-notes
