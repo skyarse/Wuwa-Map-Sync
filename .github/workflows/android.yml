@@ -52,7 +52,11 @@ jobs:
           version=$(node -p "require('./manifest.json').version")
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "MAP_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Fetch and verify the Android 15 runtime for Robolectric
+        run: bash android/ci/robolectric.sh
       - name: Test, lint and build
+        env:
+          JAVA_TOOL_OPTIONS: -Drobolectric.dependency.dir=${{ runner.temp }}/robolectric
         working-directory: android
         run: |
           ./gradlew --init-script ../.github/trivy.gradle --write-locks testDebugUnitTest lintDebug assembleDebug assembleRelease
