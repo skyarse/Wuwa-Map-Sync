@@ -34,9 +34,11 @@ jobs:
             dist/SHA256SUMS
           if-no-files-found: error
   security:
+    needs: package
     permissions:
       contents: read
       security-events: write
-    uses: skyarse/ci-workflows/.github/workflows/trivy.yml@174745a0f540424747676ab57584236d6b623a5f # v1.1.0
+    uses: skyarse/ci-workflows/.github/workflows/trivy.yml@7cc365c77dd654e740cdff53b854055780722b17
     with:
+      xpi-artifact: wuwa-map-progress-xpi
       upload-sarif: ${{ github.event_name != 'pull_request' }}
