@@ -39,6 +39,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
@@ -61,8 +62,12 @@ jobs:
         run: |
           ./gradlew --init-script ../.github/trivy.gradle --write-locks testDebugUnitTest lintDebug assembleDebug assembleRelease
           test -s app/gradle.lockfile
-      - name: Sign release APK
+      - name: Verify the release source before signing
+        id: source
         if: github.ref_type == 'tag' || (inputs.sign_release && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+        run: bash scripts/check-release-source.sh "$MAP_VERSION"
+      - name: Sign release APK
+        if: steps.source.outcome == 'success'
         id: apk
         env:
           SIGNING_STORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -71,16 +76,6 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          tag="v$MAP_VERSION"
-          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$tag" ]]; then
-            echo "::error::Release tag must match $tag."
-            exit 1
-          fi
-          tag_sha=$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}" | awk 'END {print $1}')
-          if [[ -n "$tag_sha" && "$tag_sha" != "$(git rev-parse HEAD)" ]]; then
-            echo "::error::Existing tag $tag points to a different commit."
-            exit 1
-          fi
           unsigned=android/app/build/outputs/apk/release/app-release-unsigned.apk
           info=$("$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging "$unsigned" | sed -n '1p')
           if [[ "$info" != "package: name='io.github.skyarse.wuwamapsync' "*"versionName='$MAP_VERSION' "* ]]; then
