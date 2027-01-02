@@ -148,7 +148,7 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: skyarse/ci-workflows/.github/workflows/trivy.yml@26dfc1a347c5e41be25f8025b2a3b3ecad2e8c3f
+    uses: skyarse/ci-workflows/.github/workflows/trivy.yml@d46b91cd7b1bcbd0db7476f2113a5d636cb97352
     with:
       apk-artifact: wuwa-map-progress-signed-xpi
       xpi-artifact: wuwa-map-progress-signed-xpi
@@ -170,7 +170,7 @@ jobs:
           name: wuwa-map-progress-signed-xpi
           path: dist/release
       - name: Confirm the Trivy security check is current before publishing
-        uses: skyarse/ci-workflows/.github/actions/trivy@7cc365c77dd654e740cdff53b854055780722b17
+        uses: skyarse/ci-workflows/.github/actions/trivy@d46b91cd7b1bcbd0db7476f2113a5d636cb97352
         with:
           phase: publish
           valid-until: ${{ needs.security.outputs.valid-until }}
